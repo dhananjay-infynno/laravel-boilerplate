@@ -56,7 +56,23 @@ final readonly class PinService
         $user->forceFill([
             'app_pin_hash' => null,
             'pin_enabled' => false,
+            // Biometric unlock is a shortcut PAST the PIN, not a replacement
+            // for it. Leaving it on with no PIN behind it means a failed
+            // fingerprint has no fallback.
+            'biometric_enabled' => false,
         ])->save();
+
+        /*
+         * Clear the lock-on-open flag too.
+         *
+         * Without this a user who removes their PIN keeps `require_pin_on_open`
+         * set, so the app demands a code that no longer exists — locked out of
+         * their own ledger with no way back short of reinstalling. The setting
+         * is meaningless without a PIN, so removing one must remove the other.
+         */
+        $user->settings()->update([
+            'require_pin_on_open' => false,
+        ]);
     }
 
     public static function isForbidden(string $pin): bool

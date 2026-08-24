@@ -288,10 +288,26 @@ class AuthService
 
         return [
             'token' => $token->accessToken,
-            'refresh_token' => $token->refreshToken ?? null,
+            /*
+             * THERE IS NO REFRESH TOKEN, DELIBERATELY.
+             *
+             * Passport's personal access grant does not issue one — the OAuth2
+             * spec does not define refresh tokens for it, and
+             * PersonalAccessTokenResult has no `refreshToken` attribute. The
+             * previous `$token->refreshToken ?? null` silently resolved to null
+             * and shipped `refresh_token: null` to the app, which fed it to the
+             * device keychain and crashed every request with "Values must be
+             * strings".
+             *
+             * The key is omitted rather than sent as null so the contract is
+             * honest: this API does not do refresh, and a client must treat a
+             * 401 as "log in again". If short-lived access tokens become a
+             * requirement, that is a move to the password or auth-code grant —
+             * not a null field. See docs/02-API-SPEC.md.
+             */
             'token_type' => 'Bearer',
-            // From the OAuth response, already in memory — reading
-            // $token->token->expires_at would trigger an extra SELECT.
+            // Real, and free: it comes off the OAuth server response already in
+            // memory. Reading $token->token->expires_at would trigger a SELECT.
             'expires_in' => $token->expiresIn ?? null,
             'session_id' => $user->current_session_id,
             'user' => new UserResource($this->userService->resource((int) $user->id)),

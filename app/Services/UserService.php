@@ -35,11 +35,20 @@ class UserService
 
         unset($inputs[config('media.tags.profile')]);
         $user->update($inputs);
-        App::setLocale($inputs['locale']);
+
+        // Guarded. `locale` used to be a required field, so this was safe; it is
+        // now optional (a user changing only their timezone should not have to
+        // resend it) and an unguarded read here would fatal on "Undefined array
+        // key locale".
+        if (! empty($inputs['locale'])) {
+            App::setLocale($inputs['locale']);
+        }
 
         $data = [
             'message' => __('message.user_profile_update'),
-            'user' => new Resource($user),
+            // refresh() so the response reflects what was written rather than
+            // the pre-update model still held in memory.
+            'user' => new Resource($user->refresh()),
         ];
 
         return $data;

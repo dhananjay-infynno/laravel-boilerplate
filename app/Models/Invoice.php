@@ -45,10 +45,10 @@ class Invoice extends Model
             'total_amount' => 'decimal:2',
             'status' => InvoiceStatus::class,
             'billing_details' => 'array',
-            'issued_at' => 'timestamp',
-            'paid_at' => 'timestamp',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
+            'issued_at' => 'immutable_datetime',
+            'paid_at' => 'immutable_datetime',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
         ];
     }
 

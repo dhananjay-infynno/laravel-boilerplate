@@ -42,8 +42,25 @@ final class SettingController extends Controller
      */
     public function update(UpdateSettings $request): JsonResponse
     {
-        $settings = $request->user()->settings;
+        $user = $request->user();
+        $settings = $user->settings;
+
         $settings->update($request->payload());
+
+        /*
+         * `biometric_enabled` lives on `users`, not `user_settings`, so it is
+         * applied separately. It is also GUARDED: biometric unlock is a
+         * shortcut past the PIN, not a replacement for it, so enabling it
+         * without a PIN set would leave a failed fingerprint with no fallback
+         * and the user locked out.
+         */
+        if ($request->has('biometric_enabled')) {
+            $wanted = $request->boolean('biometric_enabled');
+
+            $user->forceFill([
+                'biometric_enabled' => $wanted && filled($user->app_pin_hash),
+            ])->save();
+        }
 
         return $this->success($this->present($settings->refresh()), (string) __('setting.updated'));
     }
@@ -104,6 +121,22 @@ final class SettingController extends Controller
         $data['default_account_uuid'] = $settings->default_account_id !== null
             ? $settings->defaultAccount?->uuid
             : null;
+
+        /*
+         * Whether a lock code EXISTS — never the hash itself.
+         *
+         * The client genuinely needs this: without it the app cannot tell
+         * "set a PIN" from "change your PIN", and cannot decide whether
+         * `require_pin_on_open` is even actionable. Sending the boolean answers
+         * that; sending `app_pin_hash` would hand an attacker with a stolen
+         * token something to crack offline against a 4-digit space.
+         *
+         * `pin_enabled` mirrors the users column so the two cannot drift.
+         */
+        $user = $settings->user()->first();
+
+        $data['pin_set'] = $user !== null && filled($user->app_pin_hash);
+        $data['biometric_enabled'] = (bool) ($user->biometric_enabled ?? false);
 
         return $data;
     }

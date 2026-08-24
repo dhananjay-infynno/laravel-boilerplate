@@ -40,9 +40,9 @@ class PaymentEvent extends Model
         return [
             'payload' => 'array',
             'attempts' => 'integer',
-            'processed_at' => 'timestamp',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
+            'processed_at' => 'immutable_datetime',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
         ];
     }
 

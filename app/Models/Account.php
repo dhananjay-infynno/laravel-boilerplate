@@ -59,9 +59,9 @@ class Account extends Model
             'allow_overdraft' => 'boolean',
             'is_recalculating' => 'boolean',
             'status' => AccountStatus::class,
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
-            'deleted_at' => 'timestamp',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
+            'deleted_at' => 'immutable_datetime',
         ];
     }
 

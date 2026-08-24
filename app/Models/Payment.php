@@ -41,9 +41,9 @@ class Payment extends Model
             'status' => PaymentStatus::class,
             'method_detail' => 'array',
             'metadata' => 'array',
-            'paid_at' => 'timestamp',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
+            'paid_at' => 'immutable_datetime',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
         ];
     }
 

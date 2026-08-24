@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace App\Notifications\Billing;
 
+use App\Support\Dates;
 use App\Models\Subscription;
-use Carbon\CarbonImmutable;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -43,20 +43,18 @@ final class DunningReminder extends Notification implements ShouldQueue
     public function toMail(object $notifiable): MailMessage
     {
         $graceEnds = $this->subscription->grace_ends_at;
-        $date = $graceEnds === null
-            ? null
-            : CarbonImmutable::createFromTimestamp((int) $graceEnds)->format('j M Y');
 
-        $days = $graceEnds === null
-            ? 0
-            : max(0, CarbonImmutable::now()->diffInDays(CarbonImmutable::createFromTimestamp((int) $graceEnds), false));
+        // d-m-Y everywhere, matching the app. A receipt that formats dates
+        // differently from the screen the user just left reads as a mistake.
+        $date = Dates::date($graceEnds);
+        $days = max(0, Dates::daysUntil($graceEnds));
 
         return (new MailMessage)
             ->subject((string) __("billing.dunning.{$this->stage}.subject", ['days' => (int) $days]))
             ->greeting((string) __('email.greeting', ['name' => $notifiable->name ?: __('email.there')]))
             ->line((string) __("billing.dunning.{$this->stage}.line", [
                 'days' => (int) $days,
-                'date' => $date ?? '',
+                'date' => $date,
             ]))
             ->action((string) __('billing.dunning.action'), url('/billing'));
     }

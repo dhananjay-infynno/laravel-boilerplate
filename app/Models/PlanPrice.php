@@ -34,8 +34,8 @@ class PlanPrice extends Model
         return [
             'amount' => 'decimal:2',
             'is_active' => 'boolean',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
         ];
     }
 

@@ -38,7 +38,7 @@ class AdminAuditLog extends Model
         return [
             'old_values' => 'array',
             'new_values' => 'array',
-            'created_at' => 'timestamp',
+            'created_at' => 'immutable_datetime',
         ];
     }
 

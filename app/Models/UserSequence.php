@@ -33,7 +33,7 @@ class UserSequence extends Model
         return [
             'entry_next_no' => 'integer',
             'balance_next_no' => 'integer',
-            'updated_at' => 'timestamp',
+            'updated_at' => 'immutable_datetime',
         ];
     }
 

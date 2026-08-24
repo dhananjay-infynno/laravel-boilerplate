@@ -117,6 +117,21 @@ final readonly class DailySummaryService
     }
 
     /**
+     * Drop every rollup for a user. Called by FlushService.
+     *
+     * These summaries are a CACHE derived from entries. Leaving them behind
+     * after a flush means reports keep rendering figures for entries that no
+     * longer exist — the user deletes their history, opens a report, and sees
+     * the data they were just told was gone.
+     */
+    public function purgeForUser(int $userId): int
+    {
+        return DB::table('daily_account_summaries')
+            ->whereIn('account_id', DB::table('accounts')->where('user_id', $userId)->select('id'))
+            ->delete();
+    }
+
+    /**
      * The carried-forward balance at the START of a date.
      *
      * Falls back to the account's opening balance when nothing precedes it, so

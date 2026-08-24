@@ -16,6 +16,19 @@ return [
     'name' => env('APP_NAME', 'Laravel'),
 
     /*
+     * GST invoice number prefix — FT/2627/000001.
+     *
+     * `InvoiceService` reads `config('app.invoice_prefix')`. Without this line
+     * the env var was silently ignored and every invoice used the hardcoded
+     * fallback, which nobody would notice until an auditor asked why the series
+     * did not match the company's other books.
+     *
+     * Changing this MID-YEAR breaks the sequence. Set it once, before the first
+     * invoice is issued.
+     */
+    'invoice_prefix' => env('APP_INVOICE_PREFIX', 'FT'),
+
+    /*
     |--------------------------------------------------------------------------
     | Application Environment
     |--------------------------------------------------------------------------

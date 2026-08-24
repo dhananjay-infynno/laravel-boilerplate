@@ -44,6 +44,11 @@ enum ErrorCode: string
     case TransferNotPending = 'TRANSFER_NOT_PENDING';
     case ExternalTransfersDisabled = 'EXTERNAL_TRANSFERS_DISABLED';
 
+    /* Export and flush */
+    case ExportNotReady = 'EXPORT_NOT_READY';
+    /** Carries `meta.reason` — the client maps it to specific, actionable copy. */
+    case FlushNotAllowed = 'FLUSH_NOT_ALLOWED';
+
     /* Requests */
     case DuplicateRequest = 'DUPLICATE_REQUEST';
     case IdempotencyKeyRequired = 'IDEMPOTENCY_KEY_REQUIRED';
@@ -77,7 +82,9 @@ enum ErrorCode: string
             self::AccountHasBalance,
             self::CannotDeleteMainAccount,
             self::EntryImmutable,
-            self::ExternalTransfersDisabled => 422,
+            self::ExternalTransfersDisabled,
+            self::ExportNotReady,
+            self::FlushNotAllowed => 422,
 
             self::Unauthenticated,
             self::InvalidCredentials,

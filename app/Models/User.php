@@ -155,21 +155,30 @@ class User extends Authenticatable implements HasLocalePreference, OAuthenticata
     protected function casts(): array
     {
         return [
-            'email_verified_at' => 'timestamp',
+            'email_verified_at' => 'immutable_datetime',
             'password' => 'hashed',
-            'last_login_at' => 'timestamp',
-            // FinTrack. NOTE: 'timestamp' yields an INT, not a Carbon — see the
-            // open decision in docs/09-BUILD-STATUS.md §3.1. Anything reading
-            // trial_ends_at must not assume a date object.
-            'phone_verified_at' => 'timestamp',
-            'trial_ends_at' => 'timestamp',
+            'last_login_at' => 'immutable_datetime',
+            /*
+             * `immutable_datetime`, NOT `timestamp`.
+             *
+             * The `timestamp` cast returns an epoch INT on read. Reading
+             * `trial_ends_at` off one model and writing it to another therefore
+             * handed MySQL `1789491196` for a DATETIME column, which it rejects
+             * outright — subscription checkout died on exactly this.
+             *
+             * `immutable_datetime` returns a CarbonImmutable, writes back as a
+             * datetime string, and serialises to ISO-8601 in JSON, which is what
+             * `02-API-SPEC.md` has always promised the client.
+             */
+            'phone_verified_at' => 'immutable_datetime',
+            'trial_ends_at' => 'immutable_datetime',
             'current_session_id' => 'string',
             'pin_enabled' => 'boolean',
             'biometric_enabled' => 'boolean',
             'is_suspended' => 'boolean',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
-            'deleted_at' => 'timestamp',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
+            'deleted_at' => 'immutable_datetime',
             'status' => UserStatus::class,
         ];
     }

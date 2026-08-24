@@ -52,8 +52,8 @@ class EntryBalance extends Model
             'closing_balance' => 'decimal:4',
             'direction' => EntryDirection::class,
             'is_reversed' => 'boolean',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
         ];
     }
 

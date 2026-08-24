@@ -28,8 +28,8 @@ class Notification extends Model
 
     protected $casts = [
         'data' => 'array',
-        'read_at' => 'timestamp',
-        'created_at' => 'timestamp',
+        'read_at' => 'immutable_datetime',
+        'created_at' => 'immutable_datetime',
     ];
 
     protected $defaultSort = '-created_at';

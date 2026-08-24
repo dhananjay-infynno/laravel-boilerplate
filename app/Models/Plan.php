@@ -49,8 +49,8 @@ class Plan extends Model
             'is_active' => 'boolean',
             'is_visible' => 'boolean',
             'sort_order' => 'integer',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
         ];
     }
 

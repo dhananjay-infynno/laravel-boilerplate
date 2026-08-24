@@ -47,13 +47,30 @@ final readonly class ExternalTransferService
     ) {}
 
     /**
-     * @param  'sent'|'received'|null  $direction
+     * @param  'sent'|'received'|'pending'|null  $direction
      */
     public function paginate(int $userId, ?string $direction = null, int $perPage = 25): CursorPaginator
     {
         return Entry::query()
             ->where('type', EntryType::ExternalTransfer)
-            ->with(['fromAccount:id,uuid,name', 'toAccount:id,uuid,name'])
+            /*
+             * `account_number` IS REQUIRED in this column list.
+             *
+             * `Entry\Resource` reads it, and Laravel's
+             * `preventAccessingMissingAttributes` turns a column omitted from a
+             * partial eager load into a thrown MissingAttributeException — not a
+             * null. Leaving it out crashed the external transfers list and any
+             * transfer entry with:
+             *
+             *   The attribute [account_number] either does not exist or was not
+             *   retrieved for model [App\Models\Account]
+             *
+             * If you add a field to Entry\Resource, add its column here too.
+             */
+            ->with([
+                'fromAccount:id,uuid,name,account_number',
+                'toAccount:id,uuid,name,account_number',
+            ])
             ->when(
                 $direction === 'received',
                 fn ($q) => $q->where('counterparty_user_id', $userId)->where('user_id', '!=', $userId),
@@ -61,8 +78,31 @@ final readonly class ExternalTransferService
                     ? $q->where('user_id', $userId)
                     : $q->where(fn ($w) => $w->where('user_id', $userId)->orWhere('counterparty_user_id', $userId)),
             )
-            ->orderByDesc('entry_date')
-            ->orderByDesc('id')
+            /*
+             * `pending` is the ACTION LIST, not a third direction.
+             *
+             * It shows only what is still awaiting a decision — incoming
+             * requests the user must accept or reject, and outgoing ones they
+             * can still cancel — across both directions. Expired rows are
+             * excluded: a request nobody answered in seven days is history, and
+             * leaving it here makes the list look like it needs attention when
+             * nothing can be done about it.
+             */
+            ->when($direction === 'pending', fn ($q) => $q
+                ->where('status', EntryStatus::Pending)
+                ->where(fn ($w) => $w->whereNull('expires_at')->orWhere('expires_at', '>', now()))
+                ->where(fn ($w) => $w->where('user_id', $userId)->orWhere('counterparty_user_id', $userId)))
+            /*
+             * Pending sorts OLDEST first — the opposite of the history lists.
+             * These expire, so the one closest to running out is the one that
+             * needs answering, and burying it at the bottom is how a transfer
+             * lapses unanswered.
+             */
+            ->when(
+                $direction === 'pending',
+                fn ($q) => $q->orderBy('expires_at')->orderBy('id'),
+                fn ($q) => $q->orderByDesc('entry_date')->orderByDesc('id'),
+            )
             ->cursorPaginate($perPage)
             ->withQueryString();
     }

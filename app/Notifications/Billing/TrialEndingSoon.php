@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Notifications\Billing;
 
+use App\Support\Dates;
 use Carbon\CarbonImmutable;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -38,7 +39,7 @@ final class TrialEndingSoon extends Notification implements ShouldQueue
             ->greeting((string) __('email.greeting', ['name' => $notifiable->name ?: __('email.there')]))
             ->line((string) __('billing.trial.line', [
                 'days' => $this->daysLeft,
-                'date' => $this->endsAt->format('j M Y'),
+                'date' => $this->endsAt->format(Dates::DATE),
             ]))
             // Reassurance is the point: the fear is losing the books, not
             // losing the feature.

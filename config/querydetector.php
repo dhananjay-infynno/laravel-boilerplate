@@ -21,10 +21,24 @@ return [
      * the "posts" attribute and the "Post::class", since the relation can get resolved in multiple ways.
      */
     'except' => [
-        // Author::class => [
-        //    Post::class,
-        //    'posts',
-        // ]
+        /*
+         * An entry has TWO relations to the same model — `fromAccount` and
+         * `toAccount` — so eager loading both issues two queries against
+         * `accounts`. The detector counts that as `Account` resolved twice and
+         * reports an N+1.
+         *
+         * It is not one. Two queries is the whole cost regardless of page size;
+         * an N+1 would scale with the number of rows. Eloquent has no way to
+         * merge two relations to the same table into one eager load.
+         *
+         * Whitelisted so the log stays useful. A real N+1 is easy to miss when
+         * every request also prints a false one.
+         */
+        \App\Models\Entry::class => [
+            \App\Models\Account::class,
+            'fromAccount',
+            'toAccount',
+        ],
     ],
 
     /*

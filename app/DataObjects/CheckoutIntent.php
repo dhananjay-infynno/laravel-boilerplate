@@ -25,6 +25,19 @@ final readonly class CheckoutIntent
         public string $currencyCode,
         public array $prefill = [],
         public array $notes = [],
+        /**
+         * Razorpay's HOSTED checkout page for this subscription.
+         *
+         * The mobile app opens this in a browser session rather than embedding
+         * a native checkout SDK. That keeps the payment surface — card numbers,
+         * UPI PINs, bank redirects — entirely inside Razorpay's own page, so
+         * this codebase never touches it and never widens PCI scope.
+         *
+         * Nullable because it is the gateway's field, not ours: if Razorpay
+         * ever omits it the client falls back to the native SDK path rather
+         * than showing a broken screen.
+         */
+        public ?string $hostedUrl = null,
     ) {}
 
     /**
@@ -41,6 +54,7 @@ final readonly class CheckoutIntent
             'currency_code' => $this->currencyCode,
             'prefill' => $this->prefill,
             'notes' => $this->notes,
+            'hosted_url' => $this->hostedUrl,
         ];
     }
 }

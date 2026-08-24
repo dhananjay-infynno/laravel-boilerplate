@@ -127,9 +127,11 @@ final class EntitlementService
     /**
      * Normalise whatever the cast handed back into a CarbonImmutable.
      *
-     * The models cast timestamps as 'timestamp', which yields an INT, not a
-     * Carbon — see the open decision in docs/09-BUILD-STATUS.md §3.1. Callers
-     * must not assume a date object, so every consumer goes through here.
+     * Since the models moved to `immutable_datetime` this receives a
+     * CarbonImmutable and the first branch handles it. The int and string
+     * branches are KEPT deliberately: they cost nothing, and they mean a row
+     * written before the cast change — or a raw value from a query builder that
+     * bypasses casting — still resolves instead of throwing.
      */
     private function moment(mixed $value): ?CarbonImmutable
     {

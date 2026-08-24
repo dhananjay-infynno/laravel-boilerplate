@@ -44,9 +44,9 @@ class Party extends Model
             'type' => PartyType::class,
             'opening_balance' => 'decimal:4',
             'current_balance' => 'decimal:4',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
-            'deleted_at' => 'timestamp',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
+            'deleted_at' => 'immutable_datetime',
         ];
     }
 

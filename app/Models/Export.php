@@ -46,11 +46,11 @@ class Export extends Model
             'row_count' => 'integer',
             'download_count' => 'integer',
             'flush_requested' => 'boolean',
-            'expires_at' => 'timestamp',
-            'downloaded_at' => 'timestamp',
-            'flushed_at' => 'timestamp',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
+            'expires_at' => 'immutable_datetime',
+            'downloaded_at' => 'immutable_datetime',
+            'flushed_at' => 'immutable_datetime',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
         ];
     }
 

@@ -28,7 +28,10 @@ final class ExternalTransferController extends Controller
     ) {}
 
     /**
-     * List transfers. `?filter[direction]=sent|received`
+     * List transfers. `?filter[direction]=sent|received|pending`
+     *
+     * `pending` is the action list — everything still awaiting a decision,
+     * in either direction, oldest first because these expire.
      */
     public function index(Request $request): JsonResponse
     {
@@ -37,7 +40,7 @@ final class ExternalTransferController extends Controller
         return $this->collection(
             EntryResource::collection($this->transfers->paginate(
                 (int) Auth::id(),
-                in_array($direction, ['sent', 'received'], true) ? $direction : null,
+                in_array($direction, ['sent', 'received', 'pending'], true) ? $direction : null,
             )),
         );
     }

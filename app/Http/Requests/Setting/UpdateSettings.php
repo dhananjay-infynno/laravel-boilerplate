@@ -31,6 +31,12 @@ final class UpdateSettings extends FormRequest
             'allow_external_transfers' => ['sometimes', 'boolean'],
             'require_pin_on_open' => ['sometimes', 'boolean'],
             'pin_timeout_minutes' => ['sometimes', 'integer', 'between:0,1440'],
+            /*
+             * Lives on `users`, not `user_settings`, but belongs in this request
+             * because it is one of the lock toggles the security screen shows.
+             * The controller routes it to the right table.
+             */
+            'biometric_enabled' => ['sometimes', 'boolean'],
             'date_format' => ['sometimes', 'string', 'max:20'],
             'notify_email' => ['sometimes', 'boolean'],
             'notify_push' => ['sometimes', 'boolean'],
@@ -72,7 +78,10 @@ final class UpdateSettings extends FormRequest
      */
     public function payload(): array
     {
-        $data = $this->safe()->except('default_account_uuid');
+        // `biometric_enabled` is excluded here and applied to the USER by the
+        // controller — passing it to `user_settings->update()` would silently do
+        // nothing, since there is no such column on that table.
+        $data = $this->safe()->except(['default_account_uuid', 'biometric_enabled']);
 
         if ($this->has('default_account_uuid')) {
             // An explicit null clears the default; an absent key leaves it be.

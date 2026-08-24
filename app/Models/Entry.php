@@ -68,12 +68,12 @@ class Entry extends Model
             'type' => EntryType::class,
             'status' => EntryStatus::class,
             'direction' => EntryDirection::class,
-            'expires_at' => 'timestamp',
-            'responded_at' => 'timestamp',
+            'expires_at' => 'immutable_datetime',
+            'responded_at' => 'immutable_datetime',
             'attachment_count' => 'integer',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
-            'deleted_at' => 'timestamp',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
+            'deleted_at' => 'immutable_datetime',
         ];
     }
 

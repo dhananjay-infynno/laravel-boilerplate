@@ -41,6 +41,10 @@ Schedule::command('billing:dunning')->dailyAt('10:00')->withoutOverlapping();
 // ended — this command is the only thing that closes them.
 Schedule::command('billing:expire-trials')->dailyAt('00:15')->withoutOverlapping();
 
+// Expired export files deleted daily. An abandoned export is otherwise a
+// permanent, downloadable copy of someone's complete finances sitting on disk.
+Schedule::command('exports:purge-expired')->dailyAt('02:00')->withoutOverlapping();
+
 Schedule::command('media:delete-temp-files')->daily();
 Schedule::command('telescope:prune --hours=24')->daily();
 Schedule::command('pulse:purge')->daily();

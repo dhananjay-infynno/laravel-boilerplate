@@ -19,6 +19,7 @@ use App\Models\Subscription;
 use App\Models\User;
 use App\Notifications\Billing\MandateRevoked as MandateRevokedNotice;
 use App\Notifications\Billing\PaymentFailedNotice;
+use App\Support\Dates;
 use App\Support\Money;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -545,10 +546,8 @@ final readonly class SubscriptionService
 
     private function sameMoment(mixed $a, CarbonImmutable $b): bool
     {
-        $left = $a instanceof \DateTimeInterface
-            ? CarbonImmutable::instance($a)
-            : CarbonImmutable::createFromTimestamp((int) $a);
+        $left = Dates::toMoment($a);
 
-        return $left->equalTo($b);
+        return $left !== null && $left->equalTo($b);
     }
 }

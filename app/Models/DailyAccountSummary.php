@@ -50,8 +50,8 @@ class DailyAccountSummary extends Model
             'entry_count' => 'integer',
             'credit_count' => 'integer',
             'debit_count' => 'integer',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
         ];
     }
 

@@ -34,7 +34,7 @@ class FlushLog extends Model
             'accounts_affected' => 'integer',
             'total_balance_carried' => 'decimal:4',
             'snapshot' => 'array',
-            'created_at' => 'timestamp',
+            'created_at' => 'immutable_datetime',
         ];
     }
 

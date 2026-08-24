@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands\Billing;
 
+use App\Support\Dates;
 use App\Enums\SubscriptionStatus;
 use App\Models\Subscription;
 use App\Notifications\Billing\TrialEndingSoon;
@@ -42,7 +43,13 @@ final class ExpireTrialsCommand extends Command
             ->with('user')
             ->chunkById(200, function ($batch) use ($now, $entitlements, &$expired, &$warned): void {
                 foreach ($batch as $subscription) {
-                    $endsAt = CarbonImmutable::createFromTimestamp((int) $subscription->trial_ends_at);
+                    // Dates::toMoment, not createFromTimestamp: the cast now
+                    // returns a CarbonImmutable and `(int)` on that is nonsense.
+                    $endsAt = Dates::toMoment($subscription->trial_ends_at);
+
+                    if ($endsAt === null) {
+                        continue;
+                    }
 
                     if ($now->greaterThanOrEqualTo($endsAt)) {
                         $subscription->update([

@@ -38,10 +38,10 @@ class Referral extends Model
         return [
             'status' => ReferralStatus::class,
             'reward_days' => 'integer',
-            'qualified_at' => 'timestamp',
-            'rewarded_at' => 'timestamp',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
+            'qualified_at' => 'immutable_datetime',
+            'rewarded_at' => 'immutable_datetime',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
         ];
     }
 

@@ -40,9 +40,9 @@ class Category extends Model
             'type' => CategoryType::class,
             'is_system' => 'boolean',
             'sort_order' => 'integer',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
-            'deleted_at' => 'timestamp',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
+            'deleted_at' => 'immutable_datetime',
         ];
     }
 

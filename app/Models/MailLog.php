@@ -35,9 +35,9 @@ class MailLog extends Model
     protected function casts(): array
     {
         return [
-            'sent_at' => 'timestamp',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
+            'sent_at' => 'immutable_datetime',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
         ];
     }
 

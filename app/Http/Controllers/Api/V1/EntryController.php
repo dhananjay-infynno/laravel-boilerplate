@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\DataObjects\EntryFilters;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Entry\StoreEntry;
 use App\Http\Resources\Entry\Resource as EntryResource;
@@ -14,6 +15,7 @@ use Dedoc\Scramble\Attributes\Group;
 use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
 /**
@@ -34,14 +36,29 @@ final class EntryController extends Controller
      * Cursor paginated with no total count — COUNT(*) over a real ledger is the
      * query that takes the database down.
      */
-    #[QueryParameter('filter[from_account_id]')]
-    #[QueryParameter('filter[type]')]
-    #[QueryParameter('filter[entry_date]')]
+    #[QueryParameter('filter[account_uuid]', description: 'Matches BOTH sides of a transfer.')]
+    #[QueryParameter('filter[type]', description: 'CREDIT_ENTRY | DEBIT_ENTRY | ACCOUNT_TO_ACCOUNT | EXTERNAL_TRANSFER')]
+    #[QueryParameter('filter[direction]', description: 'IN | OUT — money in or out, across both legs.')]
+    #[QueryParameter('filter[date_from]', description: 'Y-m-d, inclusive.')]
+    #[QueryParameter('filter[date_to]', description: 'Y-m-d, inclusive.')]
+    #[QueryParameter('filter[search]', description: 'Remarks, reference number, or serial number.')]
+    #[QueryParameter('limit')]
     #[QueryParameter('cursor')]
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
+        $userId = (int) Auth::id();
+        $filters = EntryFilters::fromRequest($request);
+
+        /*
+         * Totals ride in `meta`, computed over the WHOLE filtered range rather
+         * than the current page. A client summing the 25 rows it can see would
+         * display a figure that is wrong and that changes as the user scrolls —
+         * in a money app that reads as the ledger being broken.
+         */
         return $this->collection(
-            EntryResource::collection($this->entryService->paginate((int) Auth::id())),
+            EntryResource::collection($this->entryService->paginate($userId, $filters)),
+            null,
+            $this->entryService->totals($userId, $filters),
         );
     }
 

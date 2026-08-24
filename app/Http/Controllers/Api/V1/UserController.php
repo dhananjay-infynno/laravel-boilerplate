@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Traits\ApiResponser;
 use Illuminate\Http\Request;
+use App\Services\EntitlementService;
 use App\Services\UserService;
 use Illuminate\Http\JsonResponse;
 use App\Http\Controllers\Controller;
@@ -24,20 +25,41 @@ class UserController extends Controller
 
     private UserService $userService;
 
-    public function __construct()
+    public function __construct(private readonly EntitlementService $entitlements)
     {
         $this->userService = new UserService;
     }
 
     /**
-     * Profile.
+     * Profile — the client's single source of truth.
+     *
+     * Returns user + subscription + settings in ONE response, exactly matching
+     * the shape of the login/verify payload built by AuthService::authPayload().
+     *
+     * That symmetry is the point. The app writes both into the same store slice
+     * through the same code path, so one shape means one mirror function. This
+     * previously returned a bare UserResource, which meant `/me` and login
+     * disagreed and every consumer of `data.user` read undefined — it crashed
+     * the app on boot with "Cannot read property 'locale' of undefined".
+     *
+     * It is also not a waterfall: three sequential round trips on a slow mobile
+     * connection is the difference between an app that feels instant and one
+     * that feels broken.
      */
     #[QueryParameter('media')]
     public function me(): JsonResponse
     {
-        $user = $this->userService->resource(Auth::id());
+        $userId = (int) Auth::id();
+        $user = $this->userService->resource($userId);
 
-        return $this->resource(new UserResource($user));
+        return $this->success([
+            'user' => new UserResource($user),
+            // Entitlements, not the raw subscription row: the client needs
+            // "what may I do" (max_accounts, can_write, status), not gateway
+            // ids and mandate columns it has no business seeing.
+            'subscription' => $this->entitlements->for($userId)->toArray(),
+            'settings' => $user->settings,
+        ]);
     }
 
     /**
@@ -47,9 +69,21 @@ class UserController extends Controller
      */
     public function updateProfile(UpdateProfile $request): JsonResponse
     {
-        $data = $this->userService->update(Auth::id(), $request->validated());
+        // `payload()`, not `validated()`: the app sends `name`, which is split
+        // into first/last during validation and is not a column. Passing it
+        // through would have Eloquent silently drop it while the real columns
+        // went unwritten.
+        $data = $this->userService->update(Auth::id(), $request->payload());
 
-        return $this->success($data, 200);
+        /*
+         * Returns the USER, not `{message, user}`.
+         *
+         * `success(data, message, status)` — the second argument is the message,
+         * and this call site passed `200` into it, so every response came back
+         * with `"message": "200"` on screen. Unwrapping also matches the client,
+         * which types this endpoint as returning a User.
+         */
+        return $this->success($data['user'], (string) $data['message']);
     }
 
     /**
@@ -61,7 +95,7 @@ class UserController extends Controller
     {
         $data = $this->userService->changePassword($request->validated());
 
-        return $this->success($data, 200);
+        return $this->success($data);
     }
 
     /**
@@ -73,6 +107,6 @@ class UserController extends Controller
     {
         $data = $this->userService->updateLocale($request->all());
 
-        return $this->success($data, 200);
+        return $this->success($data);
     }
 }

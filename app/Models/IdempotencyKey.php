@@ -25,9 +25,9 @@ class IdempotencyKey extends Model
         return [
             'response_code' => 'integer',
             'response_body' => 'array',
-            'expires_at' => 'timestamp',
-            'created_at' => 'timestamp',
-            'updated_at' => 'timestamp',
+            'expires_at' => 'immutable_datetime',
+            'created_at' => 'immutable_datetime',
+            'updated_at' => 'immutable_datetime',
         ];
     }
 

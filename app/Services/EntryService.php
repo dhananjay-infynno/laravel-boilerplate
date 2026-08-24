@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\DataObjects\CreateEntryData;
+use App\DataObjects\EntryFilters;
 use App\Enums\AccountStatus;
 use App\Enums\EntryDirection;
 use App\Enums\EntryStatus;
@@ -19,6 +20,7 @@ use App\Models\Entry;
 use App\Models\EntryBalance;
 use App\Support\Money;
 use Illuminate\Contracts\Pagination\CursorPaginator;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -55,16 +57,176 @@ final readonly class EntryService
         private UserSequenceService $sequences,
     ) {}
 
-    public function paginate(int $userId, int $perPage = 25): CursorPaginator
+    /**
+     * The entries list.
+     *
+     * Every filter is applied HERE rather than through spatie's query builder,
+     * because two of them cannot be expressed as exact matches:
+     *
+     *   - a DATE RANGE, which is what any real statement view needs
+     *   - an ACCOUNT, which must match either side of a transfer — an entry
+     *     that moved money out of account A and into B belongs in both
+     *     statements, and `where from_account_id = ?` silently drops half of
+     *     the user's transfers from the list
+     */
+    public function paginate(int $userId, ?EntryFilters $filters = null): CursorPaginator
     {
-        return (new Entry)->getQB()
-            ->ownedBy($userId)
+        $filters ??= new EntryFilters;
+
+        return $this->filtered($userId, $filters)
             ->with(['fromAccount:id,uuid,name,account_number', 'toAccount:id,uuid,name,account_number'])
-            // spatie's defaultSort (entry_date) is NOT unique. Without an id
-            // tiebreak, cursor pagination silently skips rows that share a date.
+            /*
+             * Ordered by entry_date DESC then id DESC.
+             *
+             * The id tiebreak is not cosmetic: entry_date is not unique, and a
+             * cursor over a non-unique sort silently SKIPS rows that share a
+             * date. In a ledger that means entries the user made on a busy day
+             * simply never appear.
+             */
+            ->orderBy('entry_date', 'desc')
             ->orderBy('id', 'desc')
-            ->cursorPaginate($perPage)
+            ->cursorPaginate($filters->perPage)
             ->withQueryString();
+    }
+
+    /**
+     * Credit / debit / net totals for the SAME filter set.
+     *
+     * Two aggregate queries rather than summing the current page — the page is
+     * 25 rows out of a range that might hold thousands, so a client-side sum
+     * would show a number that is simply wrong and changes as you scroll.
+     *
+     * Deliberately no row COUNT: `COUNT(*)` over a large ledger is the query
+     * that takes the database down, and it is why this list is cursor
+     * paginated in the first place.
+     *
+     * @return array<string, string>
+     */
+    public function totals(int $userId, ?EntryFilters $filters = null): array
+    {
+        $filters ??= new EntryFilters;
+
+        /*
+         * Summed from `entry_balances`, not from `entries`.
+         *
+         * An ACCOUNT_TO_ACCOUNT entry is ONE row with two balance legs — an OUT
+         * from the source and an IN to the destination. Summing `entries.amount`
+         * by type would count that transfer once and be unable to say which
+         * direction it went, so the totals would not reconcile with what the
+         * statement shows.
+         */
+        $rows = EntryBalance::query()
+            ->selectRaw('direction, COALESCE(SUM(amount), 0) AS total')
+            ->whereIn('entry_id', $this->filtered($userId, $filters)->select('entries.id'))
+            ->where('is_reversed', false)
+            ->groupBy('direction')
+            ->pluck('total', 'direction');
+
+        $in = Money::normalise((string) ($rows[EntryDirection::In->value] ?? '0'));
+        $out = Money::normalise((string) ($rows[EntryDirection::Out->value] ?? '0'));
+
+        return [
+            'total_in' => $in,
+            'total_out' => $out,
+            // Subtraction through Money, never `-`. See the header of this file.
+            'net' => Money::sub($in, $out),
+        ];
+    }
+
+    /**
+     * The same filtered query, for the export writer.
+     *
+     * Exposed rather than duplicated so an export can never disagree with what
+     * the user saw on screen — and, more seriously, so an export taken before a
+     * flush cannot omit rows the flush is about to delete.
+     *
+     * Ordered ASCENDING here, unlike the screen: a statement someone opens in
+     * Excel reads oldest-first, and a running balance column only makes sense
+     * in that direction.
+     */
+    public function exportQuery(int $userId, EntryFilters $filters): Builder
+    {
+        return $this->filtered($userId, $filters)
+            ->orderBy('entries.entry_date')
+            ->orderBy('entries.id');
+    }
+
+    /**
+     * One query definition shared by the list and its totals.
+     *
+     * Shared on purpose: if the two ever drifted, the header would report
+     * figures that did not match the rows underneath it, which in a money app
+     * reads as the product having lost the user's data.
+     */
+    private function filtered(int $userId, EntryFilters $filters): Builder
+    {
+        $query = Entry::query()->ownedBy($userId);
+
+        if ($filters->dateFrom !== null) {
+            $query->where('entry_date', '>=', $filters->dateFrom);
+        }
+
+        if ($filters->dateTo !== null) {
+            $query->where('entry_date', '<=', $filters->dateTo);
+        }
+
+        if ($filters->type !== null) {
+            $query->where('type', $filters->type);
+        }
+
+        if ($filters->accountUuid !== null) {
+            /*
+             * Resolved SCOPED TO THE CALLER. A uuid belonging to someone else
+             * yields null, and `whereRaw('1 = 0')` returns an empty list rather
+             * than a 403 — which would confirm the account exists.
+             */
+            $accountId = Account::query()
+                ->where('user_id', $userId)
+                ->where('uuid', $filters->accountUuid)
+                ->value('id');
+
+            if ($accountId === null) {
+                $query->whereRaw('1 = 0');
+            } else {
+                // BOTH sides — see the docblock on paginate().
+                $query->where(function (Builder $q) use ($accountId): void {
+                    $q->where('from_account_id', $accountId)
+                        ->orWhere('to_account_id', $accountId);
+                });
+            }
+        }
+
+        if ($filters->direction !== null) {
+            /*
+             * Direction lives on `entry_balances`, not on `entries` — one entry
+             * can have both an IN and an OUT leg. "Show me money out" therefore
+             * means "entries with an OUT leg", which is an EXISTS, not a column
+             * comparison.
+             */
+            $query->whereExists(function ($sub) use ($filters): void {
+                $sub->selectRaw('1')
+                    ->from('entry_balances')
+                    ->whereColumn('entry_balances.entry_id', 'entries.id')
+                    ->where('entry_balances.direction', $filters->direction)
+                    ->where('entry_balances.is_reversed', false);
+            });
+        }
+
+        if ($filters->search !== null) {
+            $term = $filters->search;
+
+            $query->where(function (Builder $q) use ($term): void {
+                $q->where('remarks', 'like', "%{$term}%")
+                    ->orWhere('reference_no', 'like', "%{$term}%");
+
+                // A bare number is almost always someone quoting a serial.
+                if (ctype_digit($term)) {
+                    $q->orWhere('sr_no', (int) $term);
+                }
+            });
+        }
+
+        return $query;
     }
 
     /**

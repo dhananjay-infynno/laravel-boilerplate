@@ -129,6 +129,16 @@ final class RazorpayGateway implements PaymentGateway
                 'contact' => $user->phone ?? $user->mobile_no,
             ],
             notes: ['user_uuid' => (string) $user->uuid],
+            /*
+             * Razorpay returns `short_url` on a subscription: a hosted checkout
+             * page carrying the mandate registration flow, including UPI Autopay.
+             *
+             * This is what the mobile app opens. Keeping the payment surface on
+             * Razorpay's own page means no card number or UPI PIN ever passes
+             * through this application, which is the difference between being
+             * in PCI scope and being out of it.
+             */
+            hostedUrl: $response->json('short_url'),
         );
     }
 

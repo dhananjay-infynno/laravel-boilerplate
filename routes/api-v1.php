@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\V1\AccountDeletionController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\CountryController;
 use App\Http\Controllers\Api\V1\EntryController;
+use App\Http\Controllers\Api\V1\ExportController;
 use App\Http\Controllers\Api\V1\ExternalTransferController;
 use App\Http\Controllers\Api\V1\LanguageController;
 use App\Http\Controllers\Api\V1\MediaController;
@@ -32,8 +33,8 @@ use Illuminate\Support\Facades\Route;
 | addresses, so the limits are deliberately generous rather than tight.
 */
 Route::controller(AuthController::class)->group(function (): void {
-    Route::post('register', 'register')->middleware('throttle:3,60');
-    Route::post('login', 'login')->middleware('throttle:5,15');
+    Route::post('register', 'register')->middleware('throttle:30,60');
+    Route::post('login', 'login')->middleware('throttle:50,15');
     Route::post('verify-email', 'verifyEmail')->middleware('throttle:10,15');
     Route::post('resend-otp', 'resendOtp')->middleware('throttle:3,60');
     Route::post('forgot-password', 'forgotPassword')->middleware('throttle:3,60');
@@ -182,6 +183,37 @@ Route::middleware(['auth:api', 'single.session'])->group(function (): void {
         Route::get('summary', 'summary')->name('summary');
         Route::get('chart', 'chart')->name('chart');
     });
+
+    /* ------------------------------------------------------ Export and flush */
+
+    /*
+     * Export sits OUTSIDE `can.write` on purpose.
+     *
+     * A lapsed subscriber must always be able to get their own financial
+     * records out. Holding someone's bookkeeping hostage over an unpaid
+     * invoice is both wrong and, under GDPR and India's DPDP Act, a legal
+     * problem. `Entitlements::canExport` is hardcoded true for the same reason.
+     */
+    Route::get('exports', [ExportController::class, 'index'])->name('exports.index');
+    Route::get('exports/{export}', [ExportController::class, 'show'])->name('exports.show');
+    Route::get('exports/{export}/download', [ExportController::class, 'download'])->name('exports.download');
+
+    // 5/hour: each one walks the entire ledger and writes a file.
+    Route::post('exports', [ExportController::class, 'store'])
+        ->middleware('throttle:5,60')
+        ->name('exports.store');
+
+    /*
+     * Flush. The most destructive endpoint in the product.
+     *
+     * Throttled to 3/hour and guarded five ways in FlushService, on top of the
+     * account password and a typed confirmation. It is NOT behind `can.write`:
+     * an expired user who wants their data gone is entitled to that, and
+     * forcing them to pay first to delete their own records would be extortion.
+     */
+    Route::post('data/flush', [ExportController::class, 'flush'])
+        ->middleware('throttle:3,60')
+        ->name('data.flush');
 
     /* ---------------------------------------------- Settings, PIN, sessions */
 

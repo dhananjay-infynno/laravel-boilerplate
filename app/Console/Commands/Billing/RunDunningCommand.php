@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands\Billing;
 
+use App\Support\Dates;
 use App\Enums\SubscriptionStatus;
 use App\Models\Subscription;
 use App\Notifications\Billing\DunningReminder;
@@ -114,7 +115,11 @@ final class RunDunningCommand extends Command
             return null;
         }
 
-        $ends = CarbonImmutable::createFromTimestamp((int) $graceEnds);
+        $ends = Dates::toMoment($graceEnds);
+
+        if ($ends === null) {
+            return null;
+        }
 
         if ($now->greaterThanOrEqualTo($ends)) {
             return 'suspended';

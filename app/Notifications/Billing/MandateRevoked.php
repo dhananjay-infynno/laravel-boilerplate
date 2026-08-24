@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace App\Notifications\Billing;
 
+use App\Support\Dates;
 use App\Models\Subscription;
-use Carbon\CarbonImmutable;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -41,17 +41,14 @@ final class MandateRevoked extends Notification implements ShouldQueue
 
     public function toMail(object $notifiable): MailMessage
     {
-        $end = $this->subscription->current_period_end;
-        $date = $end === null
-            ? null
-            : CarbonImmutable::createFromTimestamp((int) $end)->format('j M Y');
+        $date = Dates::date($this->subscription->current_period_end);
 
         return (new MailMessage)
             ->subject((string) __('billing.mandate_revoked.subject'))
             ->greeting((string) __('email.greeting', ['name' => $notifiable->name ?: __('email.there')]))
             // The date matters: access does NOT stop today. They paid through
             // the current period and they keep it.
-            ->line((string) __('billing.mandate_revoked.line', ['date' => $date ?? '']))
+            ->line((string) __('billing.mandate_revoked.line', ['date' => $date]))
             ->action((string) __('billing.mandate_revoked.action'), url('/billing'));
     }
 
