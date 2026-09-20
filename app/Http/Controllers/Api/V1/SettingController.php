@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Setting\SetPin;
 use App\Http\Requests\Setting\UpdateSettings;
+use App\Http\Resources\Setting\UserSettingResource;
 use App\Models\UserSetting;
 use App\Services\PinService;
 use App\Traits\ApiResponser;
@@ -107,37 +108,16 @@ final class SettingController extends Controller
     }
 
     /**
-     * `default_account_id` is swapped for the account's uuid — internal ids
-     * never leave the API.
+     * ONE shape for the settings payload, shared with `GET /me`.
+     *
+     * This used to build the array inline while `/me` returned the raw model,
+     * so the two disagreed about `pin_set` — and `/me`, arriving second on
+     * every cold start, turned the in-app lock off. See UserSettingResource.
      *
      * @return array<string, mixed>
      */
     private function present(UserSetting $settings): array
     {
-        $data = $settings->toArray();
-
-        unset($data['id'], $data['user_id'], $data['default_account_id']);
-
-        $data['default_account_uuid'] = $settings->default_account_id !== null
-            ? $settings->defaultAccount?->uuid
-            : null;
-
-        /*
-         * Whether a lock code EXISTS — never the hash itself.
-         *
-         * The client genuinely needs this: without it the app cannot tell
-         * "set a PIN" from "change your PIN", and cannot decide whether
-         * `require_pin_on_open` is even actionable. Sending the boolean answers
-         * that; sending `app_pin_hash` would hand an attacker with a stolen
-         * token something to crack offline against a 4-digit space.
-         *
-         * `pin_enabled` mirrors the users column so the two cannot drift.
-         */
-        $user = $settings->user()->first();
-
-        $data['pin_set'] = $user !== null && filled($user->app_pin_hash);
-        $data['biometric_enabled'] = (bool) ($user->biometric_enabled ?? false);
-
-        return $data;
+        return (new UserSettingResource($settings))->toArray(request());
     }
 }

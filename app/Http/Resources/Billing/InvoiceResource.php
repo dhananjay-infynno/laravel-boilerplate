@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace App\Http\Resources\Billing;
 
 use App\Models\Invoice;
+use Carbon\CarbonImmutable;
 use Dedoc\Scramble\Attributes\SchemaName;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Facades\URL;
 
 /**
  * A GST invoice.
@@ -37,10 +39,16 @@ final class InvoiceResource extends JsonResource
             // The snapshot taken at issue time, never a live join — a user
             // editing their address must not rewrite last year's tax records.
             'billing_details' => (array) ($this->resource->billing_details ?? []),
-            // A signed, short-lived URL rather than the storage path: invoices
-            // are private and the path is not a capability.
-            'download_url' => $this->resource->pdf_path === null ? null : route(
-                'billing.invoices.download',
+            /*
+             * A genuinely signed, short-lived URL — the comment used to say so
+             * while handing out the bearer-authenticated route, which the OS
+             * PDF viewer has no token for. Every "download invoice" tap 401'd.
+             *
+             * Thirty minutes, re-minted every time the invoice list is fetched.
+             */
+            'download_url' => $this->resource->pdf_path === null ? null : URL::temporarySignedRoute(
+                'billing.invoices.download.signed',
+                CarbonImmutable::now()->addMinutes(30),
                 ['invoice' => $this->resource->uuid],
             ),
         ];

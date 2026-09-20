@@ -219,12 +219,34 @@ final readonly class ExportService
     }
 
     /**
-     * Stream the rows.
+     * Stream the rows, 500 at a time.
      *
-     * A generator over `chunkById`, so at most one chunk is resident at a time.
-     * `chunkById` rather than `chunk`: offset pagination over a table that is
-     * being written to skips rows, and a skipped row in an export the user is
-     * about to flush against is data loss.
+     * ── Two bugs lived here, and both produced a short file, not an error ────
+     *
+     * 1. `lazyById(500, 'entries.id')`.
+     *    `lazyById($size, $column, $alias)` defaults `$alias` to `$column`. It
+     *    puts `$column` in the WHERE but reads the cursor back off the model
+     *    with `$model->{$alias}` — and `$entry->{'entries.id'}` is not an
+     *    attribute. It resolved to null, the next chunk asked for
+     *    `entries.id > null`, matched nothing, and the export stopped at 500
+     *    rows. Under `preventAccessingMissingAttributes` it threw instead and
+     *    the job failed, which is how this surfaced as "export is not working".
+     *
+     * 2. Even spelled correctly, id-chunking was wrong for THIS query.
+     *    `exportQuery` orders by `entry_date` first. `lazyById` keeps that
+     *    order and appends `id > $lastId`, where `$lastId` is the id of the
+     *    last row BY DATE — not the largest id in the chunk. Any row with a
+     *    smaller id and a later date is then permanently skipped. Backdated
+     *    entries are exactly that case, and a silently missing row in an export
+     *    the user takes before flushing is data loss.
+     *
+     * So: cursor pagination over `(entry_date, id)`, the composite the query is
+     * actually ordered by. Correct under concurrent writes, keeps the ledger in
+     * date order, and holds one page in memory at a time.
+     *
+     * NOT `->cursor()`: PDO buffers MySQL results by default, so a lazy
+     * generator over a million-row ledger still loads the whole set into PHP
+     * memory and the worker dies.
      *
      * @return \Generator<int, array<int, string>>
      */
@@ -240,24 +262,32 @@ final readonly class ExportService
             ->exportQuery((int) $export->user_id, $filters)
             ->with(['fromAccount:id,name,account_number', 'toAccount:id,name,account_number', 'balances']);
 
-        foreach ($query->lazyById(500, 'entries.id') as $entry) {
-            /** @var \App\Models\EntryBalance|null $leg */
-            $leg = $entry->balances->first();
+        $cursor = null;
 
-            yield [
-                (string) $entry->sr_no,
-                (string) $entry->entry_date?->format('Y-m-d'),
-                (string) $entry->type?->value,
-                (string) ($entry->fromAccount->name ?? ''),
-                (string) ($entry->toAccount->name ?? ''),
-                (string) ($entry->remarks ?? ''),
-                (string) $entry->amount,
-                (string) ($leg->opening_balance ?? ''),
-                (string) ($leg->closing_balance ?? ''),
-                (string) ($entry->reference_no ?? ''),
-                (string) ($entry->status?->value ?? ''),
-            ];
-        }
+        do {
+            $page = (clone $query)->cursorPaginate(500, ['*'], 'cursor', $cursor);
+
+            foreach ($page->items() as $entry) {
+                /** @var \App\Models\EntryBalance|null $leg */
+                $leg = $entry->balances->first();
+
+                yield [
+                    (string) $entry->sr_no,
+                    (string) $entry->entry_date?->format('Y-m-d'),
+                    (string) $entry->type?->value,
+                    (string) ($entry->fromAccount->name ?? ''),
+                    (string) ($entry->toAccount->name ?? ''),
+                    (string) ($entry->remarks ?? ''),
+                    (string) $entry->amount,
+                    (string) ($leg->opening_balance ?? ''),
+                    (string) ($leg->closing_balance ?? ''),
+                    (string) ($entry->reference_no ?? ''),
+                    (string) ($entry->status?->value ?? ''),
+                ];
+            }
+
+            $cursor = $page->nextCursor();
+        } while ($cursor !== null);
     }
 
     /** @return array<int, string> */

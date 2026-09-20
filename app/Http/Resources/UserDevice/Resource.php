@@ -22,7 +22,6 @@ class Resource extends JsonResource
      * @return array{
      *     id: int,
      *     user_id: int,
-     *     onesignal_player_id: string|null,
      *     device_id: string|null,
      *     device_type: string|null,
      *     created_at: int|null,

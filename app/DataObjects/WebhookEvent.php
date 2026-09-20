@@ -31,6 +31,15 @@ final readonly class WebhookEvent
         public ?string $method = null,
         public ?CarbonImmutable $currentPeriodStart = null,
         public ?CarbonImmutable $currentPeriodEnd = null,
+        /**
+         * The gateway's plan id AS THE GATEWAY NOW HAS IT.
+         *
+         * Carried so a plan change is applied from what the provider says is
+         * true, not from what we asked for. On `subscription.updated` after an
+         * upgrade, this is the proof the proration charge succeeded and the new
+         * plan is live.
+         */
+        public ?string $gatewayPlanId = null,
         public ?string $failureCode = null,
         public ?string $failureMessage = null,
         public array $raw = [],

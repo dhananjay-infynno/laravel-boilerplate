@@ -28,10 +28,17 @@ final class ExternalTransferController extends Controller
     ) {}
 
     /**
-     * List transfers. `?filter[direction]=sent|received|pending`
+     * List transfers. `?filter[direction]=sent|received`
      *
-     * `pending` is the action list — everything still awaiting a decision,
-     * in either direction, oldest first because these expire.
+     * Two disjoint lists — a transfer is in Sent or in Received, never both.
+     * Every status appears in its own list, PENDING included; status is a badge
+     * on the row, not a third list.
+     *
+     * `pending` was removed as a direction. It OR'd both sides together, so a
+     * transfer the user had sent was returned by both `sent` and `pending` and
+     * the app showed the same money twice. An old client still sending it now
+     * falls through to `null` (everything), which is wrong-ish but not
+     * duplicated; `GET /external-transfers/pending-count` still drives badges.
      */
     public function index(Request $request): JsonResponse
     {
@@ -40,7 +47,7 @@ final class ExternalTransferController extends Controller
         return $this->collection(
             EntryResource::collection($this->transfers->paginate(
                 (int) Auth::id(),
-                in_array($direction, ['sent', 'received', 'pending'], true) ? $direction : null,
+                in_array($direction, ['sent', 'received'], true) ? $direction : null,
             )),
         );
     }

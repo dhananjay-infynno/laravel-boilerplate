@@ -7,13 +7,13 @@ namespace App\Services;
 use App\Actions\Auth\StartTrialAction;
 use App\Enums\UserOtpFor;
 use App\Enums\UserStatus;
-use App\Exceptions\Domain\EmailNotRegisteredException;
 use App\Exceptions\Domain\InvalidCredentialsException;
 use App\Exceptions\Domain\InvalidOtpException;
 use App\Exceptions\Domain\OtpExpiredException;
 use App\Exceptions\Domain\PasswordResetFailedException;
 use App\Exceptions\Domain\UserInactiveException;
 use App\Http\Resources\User\Resource as UserResource;
+use App\Http\Resources\Setting\UserSettingResource;
 use App\Libraries\Helper;
 use App\Mail\EmailVerificationOtp;
 use App\Mail\ForgetPasswordOtp;
@@ -21,6 +21,7 @@ use App\Mail\WelcomeUser;
 use App\Models\User;
 use App\Models\UserDevice;
 use App\Models\UserOtp;
+use App\Services\PushTokenService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
@@ -37,6 +38,7 @@ class AuthService
         private readonly UserSessionService $sessions,
         private readonly EntitlementService $entitlements,
         private readonly StartTrialAction $startTrial,
+        private readonly PushTokenService $pushTokens,
     ) {}
 
     /**
@@ -173,8 +175,26 @@ class AuthService
     {
         $user = User::query()->where('email', $inputs['email'])->first();
 
+        /*
+         * SILENT on an unknown address, deliberately.
+         *
+         * This used to throw `EmailNotRegisteredException`, which turned the
+         * endpoint into an account-enumeration oracle: post an address, and a
+         * 200 versus a 422 tells you whether that person banks here. On a money
+         * app that is a list worth stealing — it is the shortlist for a
+         * credential-stuffing or phishing run, and the victims are pre-qualified
+         * as holding financial records.
+         *
+         * `resendOtp` on the same controller already answers identically either
+         * way, and the client copy already says "If that address is registered,
+         * a new code is on its way." This endpoint was the odd one out.
+         *
+         * The cost is real and worth paying: someone who mistypes their address
+         * waits for an email that never comes. The rate limit is 3/hour, so the
+         * alternative is handing out a membership list.
+         */
         if (! $user instanceof User) {
-            throw new EmailNotRegisteredException;
+            return;
         }
 
         $this->sendOtp($user, UserOtpFor::FORGOT_PASSWORD);
@@ -251,8 +271,25 @@ class AuthService
      */
     public function logout(array $inputs): void
     {
-        if (! empty($inputs['onesignal_player_id'])) {
-            UserDevice::where('onesignal_player_id', $inputs['onesignal_player_id'])->delete();
+        /*
+         * Stop pushing to the device signing out.
+         *
+         * A token left registered on a shared computer keeps delivering
+         * somebody's transfer notifications to whoever uses it next — which is
+         * both a privacy problem and a confusing one, because the next person
+         * cannot work out why they are being told about money that is not
+         * theirs.
+         *
+         * Best effort: the client supplies the token it holds. If it does not,
+         * the token simply expires with the install.
+         */
+        if (! empty($inputs['push_token'])) {
+            /** @var User|null $current */
+            $current = Auth::user();
+
+            if ($current instanceof User) {
+                $this->pushTokens->forget($current, (string) $inputs['push_token']);
+            }
         }
 
         /** @var User|null $user */
@@ -312,7 +349,16 @@ class AuthService
             'session_id' => $user->current_session_id,
             'user' => new UserResource($this->userService->resource((int) $user->id)),
             'subscription' => $entitlements->toArray(),
-            'settings' => $user->settings,
+            /*
+             * The RESOURCE. `pin_set` and `biometric_enabled` are derived from
+             * `users` columns and are absent from the raw model, and the client
+             * mirrors this payload into the same store slot that `GET /settings`
+             * writes — so a bare model here silently strips the in-app lock's
+             * configuration the moment someone signs in.
+             */
+            'settings' => $user->settings === null
+                ? null
+                : new UserSettingResource($user->settings),
         ];
     }
 

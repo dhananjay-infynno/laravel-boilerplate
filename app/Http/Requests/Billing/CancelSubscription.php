@@ -20,22 +20,19 @@ final class CancelSubscription extends FormRequest
     {
         return [
             /*
-             * Defaults to TRUE — cancel at period end.
+             * `at_period_end` IS DELIBERATELY NOT HERE.
              *
-             * The customer paid through the current period; ending access the
-             * instant they tap cancel is taking money for time not given, and
-             * it generates chargebacks. Immediate cancellation stays available
-             * for support to use deliberately.
+             * Cancellation always takes effect at the end of the current
+             * period. There is no client-supplied alternative, because there is
+             * no version of "the customer paid for this month and we cut them
+             * off on the 3rd" that is defensible — it is taking money for time
+             * not given, and it is what chargebacks are made of.
+             *
+             * Anything sent under that key is now ignored rather than obeyed.
+             * Support ending a subscription early is a Razorpay dashboard
+             * action, not an endpoint the app can reach.
              */
-            'at_period_end' => ['sometimes', 'boolean'],
             'reason' => ['nullable', 'string', 'max:500'],
         ];
-    }
-
-    protected function prepareForValidation(): void
-    {
-        $this->merge([
-            'at_period_end' => $this->boolean('at_period_end', true),
-        ]);
     }
 }

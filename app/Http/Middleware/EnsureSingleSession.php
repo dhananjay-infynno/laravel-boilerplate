@@ -14,42 +14,76 @@ use Laravel\Passport\TransientToken;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * One account, one live device — `docs/00-MASTER-PLAN.md` §4.8.
+ * One live session PER PLATFORM — `docs/00-MASTER-PLAN.md` §4.8.
  *
  * ─────────────────────────────────────────────────────────────────────────────
- * HOW THE SESSION ID TRAVELS WITH THE TOKEN — READ BEFORE WIRING AUTH
+ * WHAT CHANGED, AND WHY
+ * ─────────────────────────────────────────────────────────────────────────────
+ * This used to enforce one live token per account, full stop: the user's ONE
+ * current token id was held on `users.current_session_id` and every request
+ * compared against it.
+ *
+ * That is correct for the threat — one password quietly shared by three people
+ * — and wrong for a product with both a phone app and a web app. Signing in on
+ * the desktop revoked the phone, and opening the phone revoked the desktop.
+ * Someone who used both would spend the day logging back in.
+ *
+ * So the question this middleware asks changed from
+ *
+ *     "is my token THE current token?"          (one slot, global)
+ *
+ * to
+ *
+ *     "is my OWN session row still alive?"      (one slot per platform)
+ *
+ * Displacement moved to where it belongs — `UserSessionService::start()`, which
+ * revokes only the sessions of the platform being signed in to. A second phone
+ * still displaces the first; a browser and a phone coexist. Password sharing is
+ * still caught, because two people cannot both hold the web slot.
+ *
+ * The new question is also strictly better on its own terms: it supports any
+ * number of platforms without another column, and revoking one session from
+ * Settings now takes effect immediately instead of only when it happened to be
+ * the "current" one.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * HOW THE SESSION IS BOUND TO THE TOKEN
  * ─────────────────────────────────────────────────────────────────────────────
  * The master plan says the token "carries the session id as a custom claim".
  * Passport does not support that: the access token is a League OAuth2 JWT whose
  * claims are fixed, and adding one means overriding the token repository and
  * the JWT factory — a lot of surface area to own for a value we can look up.
  *
- * So the session is bound to the token by the token's OWN id instead:
+ * So the binding is the token's OWN id. `UserSessionService::start()` writes a
+ * `user_sessions` row whose `token_id` is the Passport access-token id
+ * (`oauth_access_tokens.id`), and this middleware looks the request's token id
+ * up in that table.
  *
- *   1. On login, UserSessionService creates a `user_sessions` row whose
- *      `token_id` is the Passport access-token id (oauth_access_tokens.id) and
- *      writes that row's `uuid` into `users.current_session_id`.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE CACHE SHAPE IS THE CONTRACT
+ * ─────────────────────────────────────────────────────────────────────────────
+ * `user:{id}:sessions` holds a MAP of live token id => session uuid:
  *
- *   2. It primes the cache this middleware reads:
+ *     ['9f2c…' => 'a1b2-…', '77ab…' => 'c3d4-…']
  *
- *          Cache::put("user:{$id}:session", [
- *              'session_id' => $session->uuid,
- *              'token_id'   => $tokenId,
- *          ], EnsureSingleSession::CACHE_TTL_SECONDS);
+ * One key per user rather than one per token, so any session change can be
+ * invalidated with a single `forget()` — and the map is small by construction,
+ * because there are only as many entries as platforms.
  *
- *      The ARRAY SHAPE is the contract. A bare string is ignored and silently
- *      falls back to a database read on every request.
- *
- *   3. A second login writes a new row and a new token id. The older token
- *      still authenticates — Passport does not know about any of this — but its
- *      id no longer matches, so it is rejected here.
+ * It was previously `['session_id' => …, 'token_id' => …]`. Anything still
+ * writing that shape is ignored and falls back to a database read on every
+ * request, which is quiet and slow rather than broken — so if you change one
+ * side, change UserSessionService too.
  *
  * ─────────────────────────────────────────────────────────────────────────────
  * FAILS OPEN, DELIBERATELY
  * ─────────────────────────────────────────────────────────────────────────────
- * When there is no session on record the request is allowed through. A token
- * issued before session tracking existed, or a `Passport::actingAs()` test
- * double, must keep working rather than locking out the entire user base.
+ * A token with NO session row at all is allowed through. A token issued before
+ * session tracking existed, or a `Passport::actingAs()` test double, must keep
+ * working rather than locking out the entire user base.
+ *
+ * A token whose row EXISTS and is revoked is rejected. That is the one path
+ * that genuinely means "signed out elsewhere", and it is the path that matters.
  *
  * The cost is that a bug here degrades to "single-session not enforced" rather
  * than "nobody can log in" — quieter, and worth knowing when debugging, which
@@ -73,18 +107,25 @@ final class EnsureSingleSession
         $tokenId = $this->tokenId($user);
 
         // No resolvable token id: a session-guard request, a transient token,
-        // or a test using actingAs(). Nothing to compare.
+        // or a test using actingAs(). Nothing to check.
         if ($tokenId === null) {
             return $next($request);
         }
 
-        $currentTokenId = $this->currentTokenId($user);
+        $live = $this->liveSessions($user);
 
-        if ($currentTokenId === null) {
+        /*
+         * An EMPTY map means this user has no session rows at all — legacy
+         * tokens, or a fixture. Fail open. It does NOT mean "everything is
+         * revoked": a revoked row still leaves the map empty, so the two are
+         * distinguished by `liveSessions()` returning null for "unknown"
+         * versus an array for "known".
+         */
+        if ($live === null) {
             return $next($request);
         }
 
-        if (! hash_equals($currentTokenId, $tokenId)) {
+        if (! array_key_exists($tokenId, $live)) {
             throw new SessionRevokedException;
         }
 
@@ -93,7 +134,7 @@ final class EnsureSingleSession
 
     public static function cacheKey(int $userId): string
     {
-        return "user:{$userId}:session";
+        return "user:{$userId}:sessions";
     }
 
     /**
@@ -116,46 +157,42 @@ final class EnsureSingleSession
     }
 
     /**
-     * The token id of the user's CURRENT session.
+     * Live token id => session uuid, or null when this user has no session
+     * rows on record at all.
      *
      * Cache first; the database only repopulates a cold key.
+     *
+     * @return array<string, string>|null
      */
-    private function currentTokenId(User $user): ?string
+    private function liveSessions(User $user): ?array
     {
         $cached = Cache::get(self::cacheKey((int) $user->id));
 
-        if (is_array($cached) && is_string($cached['token_id'] ?? null) && $cached['token_id'] !== '') {
-            return $cached['token_id'];
+        if (is_array($cached)) {
+            return $cached;
         }
 
-        $sessionUuid = $user->current_session_id;
+        $hasAnySession = UserSession::query()
+            ->ownedBy((int) $user->id)
+            ->whereNotNull('token_id')
+            ->exists();
 
-        if (! is_string($sessionUuid) || $sessionUuid === '') {
+        // Genuinely nothing on record. Fail open and do not cache — the next
+        // login will write rows and prime the key itself.
+        if (! $hasAnySession) {
             return null;
         }
 
-        /** @var UserSession|null $session */
-        $session = UserSession::query()
-            ->where('user_id', $user->id)
-            ->where('uuid', $sessionUuid)
-            ->first();
+        /** @var array<string, string> $live */
+        $live = UserSession::query()
+            ->ownedBy((int) $user->id)
+            ->active()
+            ->whereNotNull('token_id')
+            ->pluck('uuid', 'token_id')
+            ->all();
 
-        // The user's current session was revoked out from under them — this is
-        // the one path that genuinely means "signed out elsewhere".
-        if ($session === null || $session->revoked_at !== null) {
-            throw new SessionRevokedException;
-        }
+        Cache::put(self::cacheKey((int) $user->id), $live, self::CACHE_TTL_SECONDS);
 
-        if (! is_string($session->token_id) || $session->token_id === '') {
-            return null;
-        }
-
-        Cache::put(
-            self::cacheKey((int) $user->id),
-            ['session_id' => $sessionUuid, 'token_id' => $session->token_id],
-            self::CACHE_TTL_SECONDS,
-        );
-
-        return $session->token_id;
+        return $live;
     }
 }

@@ -60,10 +60,18 @@ final class EntitlementService
     private function resolve(int $userId): Entitlements
     {
         /** @var Subscription|null $subscription */
+        /*
+         * `governing()`, NOT `nonTerminal()`.
+         *
+         * A `pending` row is a checkout nobody has paid for. Including it here
+         * meant tapping Subscribe granted the new plan's account limit before
+         * Razorpay had taken anything — and a failed payment left it granted.
+         * Entitlements come from verified webhooks only.
+         */
         $subscription = Subscription::query()
             ->with('plan')
             ->where('user_id', $userId)
-            ->nonTerminal()
+            ->governing()
             ->latest('id')
             ->first();
 
@@ -112,6 +120,10 @@ final class EntitlementService
             SubscriptionStatus::PastDue => $subscription->grace_ends_at === null
                 || $this->isFuture($subscription->grace_ends_at, $now),
 
+            // Unreachable — `governing()` filters these out before we get here.
+            // Spelled out anyway so adding a case to the enum breaks the build
+            // rather than silently defaulting someone into write access.
+            SubscriptionStatus::Pending,
             SubscriptionStatus::Paused,
             SubscriptionStatus::Expired => false,
         };

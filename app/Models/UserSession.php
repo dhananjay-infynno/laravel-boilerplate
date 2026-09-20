@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Enums\SessionPlatform;
 use App\Traits\BaseModel;
 use App\Traits\HasUuid;
 use Illuminate\Database\Eloquent\Builder;
@@ -12,11 +13,14 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * Audit log of logins. This row's `uuid` is the value stored in
- * `users.current_session_id` and compared by EnsureSingleSession.
+ * Audit log of logins, and the record EnsureSingleSession authorises against.
  *
  * `token_id` holds the Passport access-token id (oauth_access_tokens.id) and
  * must never be exposed in an API response — it identifies a live credential.
+ * `$hidden` covers that.
+ *
+ * ONE LIVE ROW PER PLATFORM per user: a phone session and a web session can be
+ * active together, a second phone displaces the first. See SessionPlatform.
  */
 class UserSession extends Model
 {
@@ -65,6 +69,31 @@ class UserSession extends Model
     public function scopeRevoked(Builder $query): Builder
     {
         return $query->whereNotNull('revoked_at');
+    }
+
+    /**
+     * Sessions belonging to one class of client.
+     *
+     * A login displaces only its OWN platform, so a browser and a phone can be
+     * live at the same time — see SessionPlatform for why.
+     *
+     * NULL counts as Mobile, matching `SessionPlatform::fromDeviceType`. A
+     * token issued before device headers existed must keep behaving exactly as
+     * it always has rather than quietly gaining a session slot of its own.
+     */
+    public function scopeOnPlatform(Builder $query, SessionPlatform $platform): Builder
+    {
+        return $platform === SessionPlatform::Web
+            ? $query->whereIn('device_type', SessionPlatform::WEB_DEVICE_TYPES)
+            : $query->where(fn (Builder $q) => $q
+                ->whereNull('device_type')
+                ->orWhereNotIn('device_type', SessionPlatform::WEB_DEVICE_TYPES));
+    }
+
+    /** The class of client this session was opened from. */
+    public function platform(): SessionPlatform
+    {
+        return SessionPlatform::fromDeviceType($this->device_type);
     }
 
     public function getRouteKeyName(): string

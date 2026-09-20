@@ -256,6 +256,10 @@ final class RazorpayGateway implements PaymentGateway
             method: $payment['method'] ?? null,
             currentPeriodStart: $this->moment($subscription['current_start'] ?? null),
             currentPeriodEnd: $this->moment($subscription['current_end'] ?? null),
+            // What plan Razorpay says the subscription is on RIGHT NOW. After
+            // an immediate upgrade this only changes once the proration charge
+            // has been captured, which is why it is what we apply.
+            gatewayPlanId: $subscription['plan_id'] ?? null,
             failureCode: $payment['error_code'] ?? null,
             failureMessage: $payment['error_description'] ?? null,
             raw: $payload,
@@ -301,16 +305,34 @@ final class RazorpayGateway implements PaymentGateway
     private function mapEvent(string $event): WebhookEventType
     {
         return match ($event) {
-            'subscription.activated', 'subscription.authenticated' => WebhookEventType::SubscriptionActivated,
+            /*
+             * `subscription.authenticated` is NOT an activation.
+             *
+             * It fires when the mandate is registered — the customer approved
+             * the UPI Autopay request — which happens BEFORE the first debit.
+             * Mapping it to Activated granted the plan the moment the mandate
+             * was signed, so a first charge that then failed left the user
+             * showing as active on a plan they had not paid for. That is the
+             * "payment failed but the plan says active" bug.
+             *
+             * Razorpay sends `subscription.activated` when the subscription
+             * actually reaches `active`, which is after the first successful
+             * charge. That is the one that grants.
+             */
+            'subscription.authenticated' => WebhookEventType::SubscriptionAuthenticated,
+            'subscription.activated' => WebhookEventType::SubscriptionActivated,
             'subscription.charged' => WebhookEventType::SubscriptionRenewed,
             'subscription.pending', 'subscription.halted' => WebhookEventType::SubscriptionPaymentFailed,
             'subscription.cancelled' => WebhookEventType::SubscriptionCancelled,
             'subscription.paused' => WebhookEventType::SubscriptionPaused,
             'subscription.resumed' => WebhookEventType::SubscriptionResumed,
             'subscription.completed' => WebhookEventType::SubscriptionExpired,
-            // The one everybody forgets — a UPI Autopay user can cancel from
-            // their UPI app without ever touching this product.
-            'subscription.updated' => WebhookEventType::Unknown,
+            /*
+             * Sent when a plan change has actually taken effect — for an
+             * immediate upgrade, only once the prorated difference has been
+             * charged. This is what moves `plan_id` locally.
+             */
+            'subscription.updated' => WebhookEventType::SubscriptionUpdated,
             'token.cancelled', 'mandate.revoked' => WebhookEventType::MandateRevoked,
             'payment.captured' => WebhookEventType::PaymentCaptured,
             'payment.failed' => WebhookEventType::PaymentFailed,
@@ -322,7 +344,16 @@ final class RazorpayGateway implements PaymentGateway
     private function mapStatus(string $status): SubscriptionStatus
     {
         return match ($status) {
-            'created', 'authenticated' => SubscriptionStatus::Trialing,
+            /*
+             * Neither `created` nor `authenticated` has been charged.
+             *
+             * `created` = checkout opened. `authenticated` = the mandate is
+             * registered but the first debit has not landed. Both used to map
+             * to Trialing, which granted the plan — so the reconcile job would
+             * happily re-grant a plan nobody had paid for even after the
+             * webhook path was fixed.
+             */
+            'created', 'authenticated' => SubscriptionStatus::Pending,
             'active' => SubscriptionStatus::Active,
             'pending', 'halted' => SubscriptionStatus::PastDue,
             'paused' => SubscriptionStatus::Paused,

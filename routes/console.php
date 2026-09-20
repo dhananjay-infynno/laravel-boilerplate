@@ -7,6 +7,15 @@ use Illuminate\Support\Facades\Schedule;
 Schedule::command('transfers:expire-stale')->everyFifteenMinutes()->withoutOverlapping();
 
 /*
+ * The 24-hour warning before the above expires anything.
+ *
+ * Hourly, matching the one-hour window the command queries — running it more
+ * often would just find the same rows, and `expiry_warned_at` would reject
+ * them. `withoutOverlapping` because a slow run must not double up.
+ */
+Schedule::command('transfers:notify-expiring')->hourly()->withoutOverlapping();
+
+/*
 |--------------------------------------------------------------------------
 | Billing
 |--------------------------------------------------------------------------

@@ -49,6 +49,39 @@ class User extends Authenticatable implements HasLocalePreference, OAuthenticata
         return 'id';
     }
 
+    /**
+     * Columns the resource serialises on top of `$fillable`.
+     *
+     * ── `uuid` was missing here, and it broke push on BOTH clients ──────────
+     *
+     * `BaseModel::getQueryFields()` is `$queryable + $fillable`, and
+     * `$queryable` defaults to `['id']` when a model does not declare it. Every
+     * other model in this app declares `['id', 'uuid', 'created_at']`; User did
+     * not. `uuid` is a real column, NOT NULL and unique since the FinTrack
+     * migration — it simply never reached a response body.
+     *
+     * So `/me` returned a user with no `uuid`, and both clients read
+     * `user?.uuid` to key their per-user effects. The push-token sync is
+     * written as:
+     *
+     *     if (!userUuid) return;
+     *
+     * which meant it returned immediately, forever, on web and mobile alike.
+     * Permission could be granted, Firebase perfectly configured, and no token
+     * was ever sent to the server — `fcm:test` reported "no device tokens on
+     * record" for an account signed in on two devices.
+     *
+     * It also quietly disabled the per-user namespacing of every React Query
+     * key: they all collapsed to `undefined`, so two accounts on one browser
+     * shared a cache that was written to look isolated.
+     *
+     * `id` stays alongside it: this table's admin routes bind on the primary
+     * key (see `getRouteKeyName` above), and the existing panel expects it.
+     *
+     * @var list<string>
+     */
+    public array $queryable = ['id', 'uuid', 'created_at'];
+
     protected $fillable = [
         'first_name',
         'last_name',

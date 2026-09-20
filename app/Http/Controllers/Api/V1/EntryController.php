@@ -13,7 +13,6 @@ use App\Services\EntryService;
 use App\Traits\ApiResponser;
 use Dedoc\Scramble\Attributes\Group;
 use Dedoc\Scramble\Attributes\QueryParameter;
-use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -24,7 +23,7 @@ use Illuminate\Support\Facades\Auth;
 #[Group('Entries', weight: 30)]
 final class EntryController extends Controller
 {
-    use ApiResponser, AuthorizesRequests;
+    use ApiResponser;
 
     public function __construct(
         private readonly EntryService $entryService,
@@ -84,7 +83,7 @@ final class EntryController extends Controller
      */
     public function show(Entry $entry): JsonResponse
     {
-        $this->authorize('view', $entry);
+        $this->assertOwned($entry);
 
         $entry->load(['fromAccount', 'toAccount', 'category', 'balances']);
 
@@ -99,10 +98,41 @@ final class EntryController extends Controller
      */
     public function destroy(Entry $entry): JsonResponse
     {
-        $this->authorize('delete', $entry);
+        $this->assertOwned($entry);
 
         $this->entryService->delete($entry);
 
         return $this->success(null, (string) __('entry.deleted'));
+    }
+
+    /**
+     * Ownership, checked directly rather than through the Gate.
+     *
+     * ── Why this is not `$this->authorize('view', $entry)` ──────────────────
+     *
+     * It used to be, and tapping any row in a listing returned a 500.
+     *
+     * `authorize()` runs the Gate, and Spatie's permission package installs a
+     * `Gate::before` hook (`permission.register_permission_check_method`) that
+     * consults the permissions tables and their cache on the way past EVERY
+     * ability check. So a comparison of two integers was reaching a package
+     * this ledger does not otherwise use, over the database, before it could
+     * answer — and anything wrong anywhere in that path (unmigrated tables, a
+     * cache store that is not there, a guard that does not resolve) surfaces as
+     * a 500 on "show me this transaction".
+     *
+     * EntryPolicy::view was `$user->id === $entry->user_id` and nothing else,
+     * so nothing is lost by asking that question here: no Gate, no round trip,
+     * no dependency on an unrelated package's schema. The policy stays for
+     * anything that legitimately wants Gate semantics (Filament, admin).
+     *
+     * 404, NOT 403. `user_id` is the owner of the BOOK the entry appears in, so
+     * each side of an accepted external transfer sees its own row and not the
+     * other's — and a 403 would confirm that someone else's entry exists at
+     * that uuid, which is information the caller has no business having.
+     */
+    private function assertOwned(Entry $entry): void
+    {
+        abort_if((int) $entry->user_id !== (int) Auth::id(), 404);
     }
 }

@@ -69,10 +69,20 @@ final class SubscriptionController extends Controller
      *
      * 200 with `data: null` rather than 404 — "you have no subscription" is a
      * valid state the paywall needs to render, not an error.
+     *
+     * ── Falls back to an unpaid checkout, and says so ───────────────────────
+     *
+     * A `pending` row never governs anything, so it is not what
+     * `activeSubscription()` returns. But if it is all the user has, answering
+     * "no subscription" is unhelpful — they just tapped Subscribe and are
+     * waiting on a UPI mandate. The row is returned with `is_pending: true` and
+     * `can_write: false`, so the screen shows "waiting for your payment to
+     * confirm" and grants nothing on the strength of it.
      */
     public function current(): JsonResponse
     {
-        $subscription = $this->activeSubscription();
+        $subscription = $this->activeSubscription()
+            ?? $this->subscriptions->pendingFor((int) Auth::id());
 
         return $subscription instanceof Subscription
             ? $this->resource(new SubscriptionResource($subscription->load('plan')))
@@ -82,8 +92,10 @@ final class SubscriptionController extends Controller
     /**
      * Open checkout.
      *
-     * Returns everything the client SDK needs. Nothing is granted here — the
-     * subscription row is created inactive and waits for the webhook.
+     * Returns everything the client SDK needs. Nothing is granted here: the row
+     * is written `pending`, which `Subscription::governing()` ignores, so the
+     * user's existing plan (or trial) keeps governing until a verified webhook
+     * confirms the money moved.
      */
     public function checkout(Checkout $request): JsonResponse
     {
@@ -105,8 +117,8 @@ final class SubscriptionController extends Controller
      * Entitlements are set by the webhook and only by the webhook.
      *
      * The response deliberately reports the subscription's CURRENT status,
-     * which is usually still `trialing` for a second or two — the app shows
-     * "activating..." and re-fetches. Flipping it to active here to make the UI
+     * which is `pending` until the webhook lands — the app shows "confirming
+     * your payment" and re-fetches. Flipping it to active here to make the UI
      * feel snappier is exactly how a product ends up giving away subscriptions
      * to anyone who can POST a forged callback.
      */
@@ -155,7 +167,15 @@ final class SubscriptionController extends Controller
     }
 
     /**
-     * Cancel. Defaults to end-of-period.
+     * Cancel — always from the NEXT cycle.
+     *
+     * The `at_period_end` flag is gone. It defaulted to true, but a client
+     * could send `false` and end its own user's access mid-period, and there
+     * was no reason for that to be reachable: the customer has paid for this
+     * period, so they keep it. Everything stays working until
+     * `current_period_end`, and nothing renews after it.
+     *
+     * `resume` undoes this right up until that date.
      */
     public function cancel(CancelSubscription $request): JsonResponse
     {
@@ -165,7 +185,7 @@ final class SubscriptionController extends Controller
             return $this->error((string) __('billing.no_subscription'), ErrorCode::NotFound, 404);
         }
 
-        $updated = $this->subscriptions->cancel($subscription, $request->boolean('at_period_end', true));
+        $updated = $this->subscriptions->cancel($subscription);
 
         return $this->resource(new SubscriptionResource($updated->load('plan')), (string) __('billing.cancelled'));
     }
@@ -228,11 +248,27 @@ final class SubscriptionController extends Controller
      */
     public function downloadInvoice(string $invoice): StreamedResponse|JsonResponse
     {
-        $record = Invoice::query()
-            ->where('user_id', Auth::id())
-            ->where('uuid', $invoice)
-            ->first();
+        return $this->sendInvoice(
+            Invoice::query()->where('user_id', Auth::id())->where('uuid', $invoice)->first(),
+        );
+    }
 
+    /**
+     * Invoice PDF over a signed URL, no bearer token.
+     *
+     * The app opens this with the OS so the PDF lands in the system viewer, and
+     * the OS carries none of the app's headers — the bearer route answered 401
+     * to every tap. `signed` middleware has already verified an HMAC over the
+     * whole URL, so the caller holds a link this server minted for THIS invoice
+     * minutes ago; the uuid cannot be swapped without breaking the signature.
+     */
+    public function downloadInvoiceSigned(string $invoice): StreamedResponse|JsonResponse
+    {
+        return $this->sendInvoice(Invoice::query()->where('uuid', $invoice)->first());
+    }
+
+    private function sendInvoice(?Invoice $record): StreamedResponse|JsonResponse
+    {
         if (! $record instanceof Invoice || $record->pdf_path === null) {
             return $this->error((string) __('billing.invoice_not_found'), ErrorCode::NotFound, 404);
         }

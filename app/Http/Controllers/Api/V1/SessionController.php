@@ -31,6 +31,17 @@ final class SessionController extends Controller
     {
         $user = $request->user();
 
+        /*
+         * "Current" is THIS TOKEN's session, not `users.current_session_id`.
+         *
+         * That column now means "the most recent login on any platform", so
+         * comparing against it marked the wrong row: a user browsing their
+         * sessions on the phone after signing in on the web would see the web
+         * row flagged as current and could revoke their own phone by mistake.
+         */
+        $currentTokenId = $user->token()?->getKey();
+        $currentTokenId = is_scalar($currentTokenId) ? (string) $currentTokenId : null;
+
         $sessions = UserSession::query()
             ->ownedBy((int) $user->id)
             ->orderByDesc('created_at')
@@ -40,6 +51,10 @@ final class SessionController extends Controller
                 'uuid' => (string) $s->uuid,
                 'device_name' => $s->device_name,
                 'device_type' => $s->device_type,
+                // Which slot this session occupies. One live session per
+                // platform, so the app can say "your other browser".
+                'platform' => $s->platform()->value,
+                'platform_label' => $s->platform()->label(),
                 'app_version' => $s->app_version,
                 'ip_address' => $s->ip_address,
                 'location' => $s->location,
@@ -47,7 +62,9 @@ final class SessionController extends Controller
                 'created_at' => $s->created_at,
                 'revoked_at' => $s->revoked_at,
                 'revoked_reason' => $s->revoked_reason,
-                'is_current' => $s->uuid === $user->current_session_id,
+                'is_current' => $currentTokenId !== null
+                    && is_string($s->token_id)
+                    && hash_equals($s->token_id, $currentTokenId),
                 // token_id is deliberately absent — it identifies a live
                 // credential and has no business in a response body. The model
                 // also hides it, but being explicit here matters.

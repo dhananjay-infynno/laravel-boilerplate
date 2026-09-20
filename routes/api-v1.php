@@ -53,6 +53,36 @@ Route::post('generate-signed-url', SignedUrlController::class);
 Route::get('plans', [SubscriptionController::class, 'plans'])->name('plans.index');
 
 /*
+ * Export download — SIGNED, not bearer-authenticated.
+ *
+ * The app hands this URL to the operating system so the file lands in Downloads
+ * and opens in Excel. The OS downloader does not carry the app's Authorization
+ * header, so the authenticated twin of this route answered 401 to every tap:
+ * the export built fine and the download button did nothing. That was the whole
+ * of "export is not working".
+ *
+ * The signature IS the authentication, exactly as it is for the Razorpay
+ * webhook below. It is minted per export, expires in 30 minutes, and covers the
+ * full URL — so it cannot be edited to point at somebody else's export without
+ * invalidating itself. `ExportController::download` re-checks status and file
+ * existence regardless.
+ *
+ * The bearer-authenticated route inside the auth group stays, for API clients
+ * that CAN set headers.
+ */
+Route::get('exports/{export}/file', [ExportController::class, 'downloadSigned'])
+    ->middleware('signed')
+    ->name('exports.download.signed');
+
+/*
+ * Invoice PDF — signed, for the same reason as the export above. The app opens
+ * it in the system PDF viewer, which carries no Authorization header.
+ */
+Route::get('invoices/{invoice}/file', [SubscriptionController::class, 'downloadInvoiceSigned'])
+    ->middleware('signed')
+    ->name('billing.invoices.download.signed');
+
+/*
  * Gateway webhook.
  *
  * NO auth middleware, and that is correct: the HMAC signature IS the
@@ -85,7 +115,15 @@ Route::group(['middleware' => ['auth:api', MarkNotificationsAsRead::class]], fun
         Route::get('notifications/unread-count', 'unreadCount');
         Route::post('notifications/read', 'readAllNotification');
         Route::post('notifications/unread', 'markAsUnread');
-        Route::post('onesignal-player-id', 'setOnesignalData');
+        /*
+         * Push registration. Outside `can.write` on purpose — a lapsed
+         * subscriber still needs to be told when a transfer is waiting on
+         * them, and turning notifications off must never be gated behind a
+         * payment.
+         */
+        Route::get('push-tokens', 'pushTokens');
+        Route::post('push-tokens', 'registerPushToken');
+        Route::delete('push-tokens', 'forgetPushToken');
     });
 
     Route::delete('media/{media}', [MediaController::class, 'destroy']);

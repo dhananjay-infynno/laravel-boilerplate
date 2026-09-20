@@ -6,6 +6,23 @@ namespace App\Enums;
 
 enum SubscriptionStatus: string
 {
+    /**
+     * Checkout was opened. Nothing has been paid, and NOTHING is granted.
+     *
+     * ── Why this case exists ────────────────────────────────────────────────
+     *
+     * Checkout used to write the new row as `trialing`. Entitlements resolve to
+     * the newest non-terminal row, so the moment a user tapped Subscribe — before
+     * Razorpay had taken a rupee — the app showed the new plan as their current
+     * plan and handed out its account limit. A failed payment left it that way.
+     *
+     * A `pending` row is deliberately invisible to `Subscription::governing()`:
+     * whatever the user had before (trial, or the plan they are upgrading from)
+     * keeps governing until a verified webhook says otherwise. It is still
+     * non-terminal, so the reconcile job watches it and activation retires it.
+     */
+    case Pending = 'pending';
+
     case Trialing = 'trialing';
     case Active = 'active';
     case PastDue = 'past_due';
@@ -16,6 +33,7 @@ enum SubscriptionStatus: string
     public function label(): string
     {
         return match ($this) {
+            self::Pending => 'Awaiting payment',
             self::Trialing => 'Trialing',
             self::Active => 'Active',
             self::PastDue => 'Past due',
@@ -30,7 +48,10 @@ enum SubscriptionStatus: string
     {
         return match ($this) {
             self::Cancelled, self::Expired => true,
-            self::Trialing, self::Active, self::PastDue, self::Paused => false,
+            // `pending` is not terminal — it is waiting. It can still become
+            // active when the webhook lands, and until then the reconcile job
+            // needs to keep an eye on it.
+            self::Pending, self::Trialing, self::Active, self::PastDue, self::Paused => false,
         };
     }
 
@@ -44,7 +65,10 @@ enum SubscriptionStatus: string
     {
         return match ($this) {
             self::Trialing, self::Active, self::PastDue => true,
-            self::Paused, self::Cancelled, self::Expired => false,
+            // `pending` grants nothing. It is not even consulted in practice —
+            // `governing()` skips these rows — but if one ever reached here the
+            // answer must be no.
+            self::Pending, self::Paused, self::Cancelled, self::Expired => false,
         };
     }
 
@@ -52,6 +76,28 @@ enum SubscriptionStatus: string
     public static function values(): array
     {
         return array_column(self::cases(), 'value');
+    }
+
+    /** Waiting on a payment nobody has confirmed yet. Grants nothing. */
+    public function isPending(): bool
+    {
+        return $this === self::Pending;
+    }
+
+    /**
+     * The statuses that actually govern a user's access.
+     *
+     * Non-terminal MINUS pending. `Subscription::scopeGoverning()` and
+     * EntitlementService both read this, so they can never disagree.
+     *
+     * @return array<int, self>
+     */
+    public static function governing(): array
+    {
+        return array_values(array_filter(
+            self::cases(),
+            static fn (self $s): bool => ! $s->isTerminal() && ! $s->isPending(),
+        ));
     }
 
     /** @return array<int, self> */

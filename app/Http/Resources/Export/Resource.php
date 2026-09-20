@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace App\Http\Resources\Export;
 
 use App\Models\Export;
+use Carbon\CarbonImmutable;
 use Dedoc\Scramble\Attributes\SchemaName;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Facades\URL;
 
 /**
  * @property Export $resource
@@ -43,11 +45,26 @@ final class Resource extends JsonResource
 
             /*
              * `file_path` is deliberately ABSENT. It is a server-side storage
-             * location, not a capability — downloads go through the endpoint,
-             * which re-checks ownership.
+             * location, not a capability — downloads go through the endpoint.
+             *
+             * A SIGNED url, and it has to be. The app opens this with the OS
+             * downloader so the file lands in Downloads and opens in Excel, and
+             * the OS carries none of the app's headers. Handing out the
+             * bearer-authenticated route here meant every download button
+             * answered 401.
+             *
+             * Thirty minutes: long enough to survive a slow connection or the
+             * user tapping it, getting distracted, and coming back; short
+             * enough that a URL leaked through a share sheet or a browser
+             * history is dead by the time anyone finds it. Re-listing the
+             * exports mints a fresh one.
              */
             'download_url' => $this->resource->status->value === 'completed'
-                ? route('exports.download', ['export' => $this->resource->uuid])
+                ? URL::temporarySignedRoute(
+                    'exports.download.signed',
+                    CarbonImmutable::now()->addMinutes(30),
+                    ['export' => $this->resource->uuid],
+                )
                 : null,
         ];
     }

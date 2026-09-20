@@ -79,16 +79,14 @@ final readonly class SubscriptionService
              * Bin any earlier checkout row that was never paid for.
              *
              * Without this, a user who opens checkout, backs out, and opens it
-             * again accumulates non-terminal rows. Entitlements resolve to the
-             * LATEST non-terminal subscription, so the abandoned row would
-             * outrank the one they actually paid for and revoke access from a
-             * paying customer. The model already documents "at most one
-             * non-terminal subscription" — this is what enforces it.
+             * again accumulates rows. They are all `pending` and therefore
+             * invisible to entitlements, but leaving them alive means a later
+             * webhook could activate a plan the user abandoned two attempts ago.
              */
             Subscription::query()
                 ->where('user_id', $user->id)
                 ->whereNotNull('gateway_subscription_id')
-                ->where('status', SubscriptionStatus::Trialing)
+                ->where('status', SubscriptionStatus::Pending)
                 ->whereNull('last_payment_at')
                 ->update(['status' => SubscriptionStatus::Expired]);
 
@@ -98,21 +96,26 @@ final readonly class SubscriptionService
                     'user_id' => $user->id,
                     'plan_id' => $plan->id,
                     'plan_price_id' => $price->id,
-                    'status' => SubscriptionStatus::Trialing,
                     /*
-                     * The trial date is CARRIED OVER from the row this one
-                     * supersedes, and that is not cosmetic.
+                     * PENDING, not trialing.
                      *
-                     * Entitlements read the newest non-terminal subscription. A
-                     * fresh row with a null trial_ends_at resolves to "cannot
-                     * write", so a user upgrading on day 3 of their trial would
-                     * lose write access the instant they tapped Subscribe and
-                     * get it back only when the webhook landed. They would be
-                     * punished for paying.
+                     * This row represents an intention to pay, nothing more.
+                     * Written as `trialing` it became the newest non-terminal
+                     * row, which is what entitlements read — so tapping
+                     * Subscribe displayed the new plan as current and granted
+                     * its account limit before Razorpay had taken a rupee, and
+                     * a failed payment never took it back. That was the bug.
                      *
-                     * An expired user resubscribing carries over null, which is
-                     * correct — they genuinely cannot write until payment
-                     * confirms.
+                     * `governing()` skips pending rows, so the user's real
+                     * subscription — their trial, or the plan they are
+                     * upgrading from — keeps governing until the webhook lands.
+                     * They lose nothing by starting a checkout and gain nothing
+                     * until it is paid.
+                     */
+                    'status' => SubscriptionStatus::Pending,
+                    /*
+                     * Carried over so that WHEN this row is activated the trial
+                     * date is not lost. It grants nothing while pending.
                      */
                     'trial_ends_at' => $current?->trial_ends_at,
                     'mandate_max_amount' => config('razorpay.mandate_max_amount'),
@@ -154,8 +157,10 @@ final readonly class SubscriptionService
 
         DB::transaction(function () use ($event, $subscription): void {
             match ($event->type) {
+                WebhookEventType::SubscriptionAuthenticated => $this->recordMandate($subscription, $event),
                 WebhookEventType::SubscriptionActivated => $this->activate($subscription, $event),
                 WebhookEventType::SubscriptionRenewed => $this->renew($subscription, $event),
+                WebhookEventType::SubscriptionUpdated => $this->applyPlanChange($subscription, $event),
                 WebhookEventType::SubscriptionPaymentFailed => $this->markPastDue($subscription, $event),
                 WebhookEventType::SubscriptionCancelled => $this->cancelLocal($subscription),
                 WebhookEventType::SubscriptionPaused => $this->setStatus($subscription, SubscriptionStatus::Paused),
@@ -183,9 +188,36 @@ final readonly class SubscriptionService
      * Move an active subscription to another plan.
      *
      * The client does NOT get to say when this takes effect — the direction of
-     * the change decides. Upgrades apply immediately because the user is paying
-     * more and wants the accounts now; downgrades wait for the cycle end
-     * because they already paid for the higher tier through this period.
+     * the change decides.
+     *
+     * ── Upgrade: this cycle, difference charged now ─────────────────────────
+     *
+     * `schedule_change_at: now`. Razorpay prorates: it raises an invoice for the
+     * difference between what is left of the old plan and the new one and
+     * charges the existing mandate immediately, then bills the new amount at
+     * every renewal after. ₹99 paid, moving to ₹129, means roughly ₹30 now and
+     * ₹129 on the renewal date — the customer is not charged twice for the same
+     * month.
+     *
+     * ── Downgrade: next cycle, nothing charged ──────────────────────────────
+     *
+     * `schedule_change_at: cycle_end`. Downgrading immediately would make
+     * Razorpay REFUND the difference via a credit note, and would cut the
+     * account cap while the user is still inside the period they paid the
+     * higher rate for. So it waits, and `pending_plan_code` remembers it.
+     *
+     * ── The local row is not the source of truth ────────────────────────────
+     *
+     * Razorpay's rule for an immediate change is: "If the charge fails, the
+     * Subscription is not updated." So writing `plan_id` here, before the money
+     * moved, is the same class of bug as activating on checkout — the user's
+     * card declines and the app shows them on the plan they failed to buy.
+     *
+     * Nothing about the plan is written locally. The `subscription.updated`
+     * webhook — which Razorpay sends only once the proration charge has
+     * succeeded — is what moves it.
+     *
+     * @see https://razorpay.com/docs/payments/subscriptions/update/
      */
     public function changePlan(Subscription $subscription, string $planCode): Subscription
     {
@@ -219,40 +251,48 @@ final readonly class SubscriptionService
         $gateway->changePlan($subscription, $newPrice, atCycleEnd: $isDowngrade);
 
         /*
-         * A downgrade does NOT rewrite plan_id yet — the gateway applies it at
-         * the cycle end, and flipping the local row now would cut the user's
-         * account limit while they are still paying the higher rate. The
-         * webhook moves it when it actually happens.
+         * Neither branch touches `plan_id`. See the docblock: an upgrade lands
+         * when the proration charge clears, a downgrade lands at the cycle end,
+         * and both arrive as webhooks. What is recorded here is the REQUEST, so
+         * the screen can say "moving to Pro at your next renewal" or "confirming
+         * your upgrade" rather than showing a change that has not happened.
          */
-        if (! $isDowngrade) {
-            $subscription->update([
-                'plan_id' => $newPlan->id,
-                'plan_price_id' => $newPrice->id,
-            ]);
-        } else {
-            $subscription->update([
-                'metadata' => array_merge((array) $subscription->metadata, [
-                    'pending_plan_code' => (string) $newPlan->code,
-                ]),
-            ]);
-        }
+        $subscription->update([
+            'metadata' => array_merge((array) $subscription->metadata, [
+                'pending_plan_code' => (string) $newPlan->code,
+                'pending_plan_effective' => $isDowngrade ? 'cycle_end' : 'now',
+                'pending_plan_requested_at' => CarbonImmutable::now()->toIso8601String(),
+            ]),
+        ]);
 
         $this->entitlements->forget((int) $subscription->user_id);
 
         return $subscription->refresh();
     }
 
-    public function cancel(Subscription $subscription, bool $atPeriodEnd = true): Subscription
+    /**
+     * Cancel — ALWAYS at the end of the current period.
+     *
+     * There is no immediate option, and the parameter that offered one is gone.
+     * The user paid for this month; ending their access the moment they tap
+     * Cancel takes money for a service and then withholds it. They keep
+     * everything until `current_period_end`, and nothing renews after that.
+     *
+     * The row stays `cancelled` rather than `expired` precisely so entitlements
+     * survive — `EntitlementService::canWrite` grants Cancelled write access
+     * until `current_period_end` passes.
+     *
+     * `resume()` undoes this for as long as the period has not ended.
+     */
+    public function cancel(Subscription $subscription): Subscription
     {
         $gateway = $this->gateways->driver((string) $subscription->gateway);
-        $gateway->cancelSubscription($subscription, $atPeriodEnd);
+        $gateway->cancelSubscription($subscription, atPeriodEnd: true);
 
         $subscription->update([
-            'cancel_at_period_end' => $atPeriodEnd,
+            'cancel_at_period_end' => true,
             'cancelled_at' => CarbonImmutable::now(),
-            // Immediate cancellation ends access now; otherwise the row stays
-            // `cancelled` and entitlements survive to current_period_end.
-            'status' => $atPeriodEnd ? SubscriptionStatus::Cancelled : SubscriptionStatus::Expired,
+            'status' => SubscriptionStatus::Cancelled,
         ]);
 
         $this->entitlements->forget((int) $subscription->user_id);
@@ -316,6 +356,73 @@ final readonly class SubscriptionService
     /* ------------------------------------------------------------------ */
     /* State transitions                                                   */
     /* ------------------------------------------------------------------ */
+
+    /**
+     * The mandate is registered. NOTHING has been charged.
+     *
+     * Records the method so the UI can say "UPI Autopay set up, waiting for the
+     * first payment", and leaves the status alone — it stays `pending`, which
+     * grants nothing. Razorpay sends `subscription.activated` when the first
+     * charge actually succeeds, and that is what promotes this row.
+     */
+    private function recordMandate(Subscription $subscription, WebhookEvent $event): void
+    {
+        $metadata = (array) $subscription->metadata;
+        // In metadata rather than a column: it is informational, and adding a
+        // column to subscriptions for it would mean a migration on a table that
+        // is already correct.
+        $metadata['mandate_registered_at'] ??= CarbonImmutable::now()->toIso8601String();
+
+        $subscription->update([
+            'mandate_method' => $event->method ?? $subscription->mandate_method,
+            'metadata' => $metadata,
+        ]);
+    }
+
+    /**
+     * A plan change took effect at the gateway.
+     *
+     * Applied from the gateway's own `plan_id`, not from what we requested. For
+     * an immediate upgrade Razorpay only reports the new plan once the prorated
+     * difference has been captured, so this event arriving IS the confirmation
+     * that the customer paid the difference. A failed proration charge means no
+     * event and no local change — the user stays on what they are paying for.
+     *
+     * Also clears the pending-change note so the screen stops saying "moving
+     * to Pro" once it has moved.
+     */
+    private function applyPlanChange(Subscription $subscription, WebhookEvent $event): void
+    {
+        if ($event->gatewayPlanId === null) {
+            return;
+        }
+
+        /** @var PlanPrice|null $price */
+        $price = PlanPrice::query()
+            ->where('gateway', $event->gateway)
+            ->where('gateway_plan_id', $event->gatewayPlanId)
+            ->first();
+
+        if (! $price instanceof PlanPrice) {
+            // A plan id we do not know. Logged, not thrown — throwing makes
+            // Razorpay retry forever, and reconciliation will catch real drift.
+            Log::warning('subscription.updated names an unknown plan.', [
+                'subscription_id' => $subscription->id,
+                'gateway_plan_id' => $event->gatewayPlanId,
+            ]);
+
+            return;
+        }
+
+        $metadata = (array) $subscription->metadata;
+        unset($metadata['pending_plan_code'], $metadata['pending_plan_effective'], $metadata['pending_plan_requested_at']);
+
+        $subscription->update([
+            'plan_id' => $price->plan_id,
+            'plan_price_id' => $price->id,
+            'metadata' => $metadata,
+        ]);
+    }
 
     private function activate(Subscription $subscription, WebhookEvent $event): void
     {
@@ -488,15 +595,32 @@ final readonly class SubscriptionService
     /**
      * The one subscription that currently governs a user's access.
      *
-     * Same rule EntitlementService uses — newest non-terminal row — so the two
-     * can never disagree about which subscription is in charge.
+     * Same rule EntitlementService uses — newest GOVERNING row — so the two can
+     * never disagree about which subscription is in charge. Pending checkouts
+     * are excluded: an unpaid intention is not a plan.
      */
     public function currentFor(int $userId): ?Subscription
     {
         return Subscription::query()
             ->with('plan')
             ->where('user_id', $userId)
-            ->nonTerminal()
+            ->governing()
+            ->latest('id')
+            ->first();
+    }
+
+    /**
+     * The checkout the user has open but not paid for, if any.
+     *
+     * Lets the screen say "waiting for your payment to confirm" instead of
+     * either lying about the plan being active or pretending nothing happened.
+     */
+    public function pendingFor(int $userId): ?Subscription
+    {
+        return Subscription::query()
+            ->with('plan')
+            ->where('user_id', $userId)
+            ->where('status', SubscriptionStatus::Pending)
             ->latest('id')
             ->first();
     }

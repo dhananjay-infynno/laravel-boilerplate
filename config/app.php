@@ -68,6 +68,16 @@ return [
     'url' => env('APP_URL', 'http://localhost'),
 
     /*
+     * Where fintrack-web is served.
+     *
+     * A web push notification carries an absolute link, and it MUST be on the
+     * same origin as the service worker or the browser silently refuses to open
+     * it. That origin is the Next app, not this API — so it cannot be derived
+     * from APP_URL.
+     */
+    'web_url' => env('APP_WEB_URL', 'http://localhost:3000'),
+
+    /*
     |--------------------------------------------------------------------------
     | Application Timezone
     |--------------------------------------------------------------------------

@@ -70,6 +70,7 @@ class Entry extends Model
             'direction' => EntryDirection::class,
             'expires_at' => 'immutable_datetime',
             'responded_at' => 'immutable_datetime',
+            'expiry_warned_at' => 'immutable_datetime',
             'attachment_count' => 'integer',
             'created_at' => 'immutable_datetime',
             'updated_at' => 'immutable_datetime',

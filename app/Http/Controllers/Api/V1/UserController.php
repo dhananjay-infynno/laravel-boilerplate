@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Auth;
 use App\Http\Requests\User\UpdateProfile;
 use Dedoc\Scramble\Attributes\QueryParameter;
 use App\Http\Resources\User\Resource as UserResource;
+use App\Http\Resources\Setting\UserSettingResource;
 use App\Http\Requests\User\ChangePassword as UserChangePassword;
 
 /**
@@ -58,7 +59,23 @@ class UserController extends Controller
             // "what may I do" (max_accounts, can_write, status), not gateway
             // ids and mandate columns it has no business seeing.
             'subscription' => $this->entitlements->for($userId)->toArray(),
-            'settings' => $user->settings,
+            /*
+             * THE RESOURCE, not `$user->settings`.
+             *
+             * The raw model has no `pin_set` — it is derived from
+             * `users.app_pin_hash` — and no `biometric_enabled`, which is also
+             * a `users` column. The app mirrors whichever settings payload
+             * arrived last into one store slot, and this endpoint fires on
+             * every cold start, so it landed a second after boot and replaced
+             * the object from `GET /settings` with one missing both fields.
+             *
+             * `useLockConfig` reads `pin_set === true`, so the in-app lock
+             * turned itself off: keypad for one frame, then straight into the
+             * ledger. Same class, both endpoints, no drift.
+             */
+            'settings' => $user->settings === null
+                ? null
+                : new UserSettingResource($user->settings),
         ]);
     }
 

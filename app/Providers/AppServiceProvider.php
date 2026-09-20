@@ -11,6 +11,10 @@ use Laravel\Passport\Passport;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Notifications\ChannelManager;
+use App\Channels\DatabaseChannel;
+use App\Channels\FcmChannel;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Validation\Rules\Password;
@@ -40,6 +44,32 @@ class AppServiceProvider extends ServiceProvider
 
         $this->configureDefaults();
         $this->configureRateLimiting();
+
+        /*
+         * The `fcm` notification channel.
+         *
+         * Registered by name so a notification can put `'fcm'` in its `via()`
+         * alongside `'database'` and `'mail'`. Resolved from the container, so
+         * FcmClient gets its config and can be swapped in a test.
+         */
+        Notification::resolved(function (ChannelManager $service): void {
+            $service->extend('fcm', fn ($app) => $app->make(FcmChannel::class));
+
+            /*
+             * `database` is REPLACED, not added.
+             *
+             * This project's `notifications` table is not the one
+             * `notifications:table` generates — it carries `user_id` (NOT NULL),
+             * `sent_by`, `title` and `description`, and the whole app reads the
+             * list by `user_id`. Laravel's channel knows about none of them, so
+             * every database notification failed on insert with "Field 'user_id'
+             * doesn't have a default value".
+             *
+             * Overriding the driver fixes all six senders at once and keeps the
+             * repository's own convention — `via()` still just says 'database'.
+             */
+            $service->extend('database', fn ($app) => $app->make(DatabaseChannel::class));
+        });
 
         // Configure Passport
         Passport::tokensExpireIn(now()->addDays(15));

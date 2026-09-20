@@ -16,6 +16,9 @@ use App\Models\Account;
 use App\Models\Entry;
 use App\Models\EntryBalance;
 use App\Models\User;
+use App\Notifications\Transfer\TransferAccepted;
+use App\Notifications\Transfer\TransferDeclined;
+use App\Notifications\Transfer\TransferReceived;
 use App\Support\Money;
 use Illuminate\Contracts\Pagination\CursorPaginator;
 use Illuminate\Support\Carbon;
@@ -34,9 +37,22 @@ use Illuminate\Support\Facades\DB;
  * sits unanswered, which is what a user expects.
  *
  * The trade-off is that accept can legitimately fail with INSUFFICIENT_BALANCE
- * if the sender spent it meanwhile. Both parties are notified when that
- * happens: the sender needs to know their transfer failed just as much as the
- * receiver does.
+ * if the sender spent it meanwhile. The receiver sees that immediately — it is
+ * the response to their own tap.
+ *
+ * ── Who gets notified, and why only these three ─────────────────────────────
+ *
+ *   create  -> the RECIPIENT.  Something needs their answer.
+ *   accept  -> the SENDER.     Their money has actually left, for the first
+ *                              time — a pending transfer touches no balance.
+ *   reject  -> the SENDER.     They were expecting it to move and it did not.
+ *
+ * Cancel notifies NOBODY: the sender did it, and the recipient is being told
+ * that something which was waiting on them no longer is. Expiry has its own
+ * 24-hour warning to the recipient — see `transfers:notify-expiring`.
+ *
+ * Every `notify()` sits AFTER its transaction commits. A queued notification
+ * picked up before the commit lands would read a row that does not exist yet.
  */
 final readonly class ExternalTransferService
 {
@@ -47,7 +63,46 @@ final readonly class ExternalTransferService
     ) {}
 
     /**
-     * @param  'sent'|'received'|'pending'|null  $direction
+     * List transfers for one user.
+     *
+     * ── AN ACCEPTED TRANSFER IS TWO ROWS. Read this before touching it. ──────
+     *
+     * `accept()` writes a MIRROR entry into the receiver's book, because each
+     * ledger needs its own row with its own `sr_no`. So after A sends to B:
+     *
+     *   original   user_id = A   direction = OUT   counterparty_user_id = B
+     *   mirror     user_id = B   direction = IN    counterparty_user_id = A
+     *
+     * Filtering on user_id / counterparty_user_id alone therefore puts BOTH
+     * sides in BOTH tabs, and both users see the transfer twice:
+     *
+     *   A's "Received"  matched the mirror  (counterparty_user_id = A)
+     *   B's "Sent"      matched the mirror  (user_id = B)
+     *
+     * Which is what was reported: one transfer, four listings.
+     *
+     * ── The rule that actually holds ────────────────────────────────────────
+     *
+     * `direction` is the answer, not ownership. It is written per row and says
+     * which way the money moved in THAT book:
+     *
+     *   sent      user_id = viewer AND direction = OUT
+     *   received  user_id = viewer AND direction = IN
+     *               OR  it is addressed to the viewer and no mirror exists yet
+     *
+     * That second clause is load-bearing. A PENDING request has moved no money,
+     * so there is nothing in the receiver's book — the only row is the sender's,
+     * and without this the receiver could never see a request to accept it. It
+     * is scoped to `status <> ACCEPTED` precisely so it stops matching the
+     * instant the mirror is created; otherwise the receiver would see both the
+     * original and their own mirror. Rejected, cancelled and expired requests
+     * never get a mirror, so they stay visible in the receiver's history here.
+     *
+     * Net result: exactly one listing per transfer per user, in one tab.
+     *
+     * `null` keeps the union for API consumers that genuinely want everything.
+     *
+     * @param  'sent'|'received'|null  $direction
      */
     public function paginate(int $userId, ?string $direction = null, int $perPage = 25): CursorPaginator
     {
@@ -73,36 +128,36 @@ final readonly class ExternalTransferService
             ])
             ->when(
                 $direction === 'received',
-                fn ($q) => $q->where('counterparty_user_id', $userId)->where('user_id', '!=', $userId),
+                fn ($q) => $q->where(fn ($w) => $w
+                    // The mirror in this user's own book — an accepted transfer
+                    // that landed in one of their accounts.
+                    ->where(fn ($own) => $own
+                        ->where('user_id', $userId)
+                        ->where('direction', EntryDirection::In))
+                    // Or a request addressed to them that has no mirror yet.
+                    // `user_id != $userId` covers the case where both accounts
+                    // belong to the same person.
+                    ->orWhere(fn ($incoming) => $incoming
+                        ->where('counterparty_user_id', $userId)
+                        ->where('user_id', '!=', $userId)
+                        ->where('status', '!=', EntryStatus::Accepted))),
                 fn ($q) => $direction === 'sent'
-                    ? $q->where('user_id', $userId)
+                    // OUT only. Without it the receiver's mirror — which they
+                    // own, and which is IN — showed up in their Sent tab.
+                    ? $q->where('user_id', $userId)->where('direction', EntryDirection::Out)
                     : $q->where(fn ($w) => $w->where('user_id', $userId)->orWhere('counterparty_user_id', $userId)),
             )
             /*
-             * `pending` is the ACTION LIST, not a third direction.
+             * Newest first, and PENDING is NOT hoisted to the top.
              *
-             * It shows only what is still awaiting a decision — incoming
-             * requests the user must accept or reject, and outgoing ones they
-             * can still cancel — across both directions. Expired rows are
-             * excluded: a request nobody answered in seven days is history, and
-             * leaving it here makes the list look like it needs attention when
-             * nothing can be done about it.
+             * Tempting, but `cursorPaginate` builds its cursor out of the order
+             * columns; a raw CASE expression is not a column it can encode, and
+             * page two comes back wrong or throws. The pending rows carry an
+             * amber badge and the only action buttons on the screen, which is
+             * enough to find them.
              */
-            ->when($direction === 'pending', fn ($q) => $q
-                ->where('status', EntryStatus::Pending)
-                ->where(fn ($w) => $w->whereNull('expires_at')->orWhere('expires_at', '>', now()))
-                ->where(fn ($w) => $w->where('user_id', $userId)->orWhere('counterparty_user_id', $userId)))
-            /*
-             * Pending sorts OLDEST first — the opposite of the history lists.
-             * These expire, so the one closest to running out is the one that
-             * needs answering, and burying it at the bottom is how a transfer
-             * lapses unanswered.
-             */
-            ->when(
-                $direction === 'pending',
-                fn ($q) => $q->orderBy('expires_at')->orderBy('id'),
-                fn ($q) => $q->orderByDesc('entry_date')->orderByDesc('id'),
-            )
+            ->orderByDesc('entry_date')
+            ->orderByDesc('id')
             ->cursorPaginate($perPage)
             ->withQueryString();
     }
@@ -146,7 +201,7 @@ final readonly class ExternalTransferService
             throw new ExternalTransfersDisabledException;
         }
 
-        return DB::transaction(fn (): Entry => Entry::create([
+        $transfer = DB::transaction(fn (): Entry => Entry::create([
             'user_id' => $sender->id,
             'sr_no' => $this->sequences->nextEntryNo((int) $sender->id),
             'entry_date' => $entryDate,
@@ -162,6 +217,18 @@ final readonly class ExternalTransferService
             'expires_at' => Carbon::now()->addDays(self::EXPIRY_DAYS),
             'idempotency_key' => $idempotencyKey,
         ]));
+
+        /*
+         * The recipient is told, and nobody else.
+         *
+         * Notified AFTER the transaction commits, not inside it: a queued
+         * notification picked up by a worker before the commit lands would read
+         * a row that does not exist yet. `ShouldQueue` plus a transaction is
+         * the classic version of that race.
+         */
+        $target->user?->notify(new TransferReceived($transfer));
+
+        return $transfer;
     }
 
     /**
@@ -276,6 +343,16 @@ final readonly class ExternalTransferService
 
             return $fresh->refresh();
         });
+
+        /*
+         * The SENDER is told, because this is the moment their money actually
+         * left — a pending transfer touches no balance. The receiver just
+         * pressed the button and is looking at the result, so notifying them
+         * would be telling someone what they have this second done.
+         */
+        $transfer->user?->notify(new TransferAccepted($transfer->refresh()));
+
+        return $transfer->refresh();
     }
 
     public function reject(Entry $transfer, User $receiver, ?string $reason = null): Entry
@@ -290,6 +367,13 @@ final readonly class ExternalTransferService
                 ? trim(($transfer->remarks ?? '').' — '.$reason)
                 : $transfer->remarks,
         ]);
+
+        /*
+         * The SENDER is told. They were expecting money to move and it did not,
+         * which is the whole point of the notification — the receiver just
+         * pressed Decline and needs no reminder of it.
+         */
+        $transfer->user?->notify(new TransferDeclined($transfer->refresh()));
 
         return $transfer;
     }

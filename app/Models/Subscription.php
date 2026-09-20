@@ -99,16 +99,30 @@ class Subscription extends Model
      * Anything the reconcile job still needs to watch.
      *
      * `cancelled` counts: entitlements survive until current_period_end.
+     * `pending` counts too: a checkout that was opened and never confirmed is
+     * precisely what reconciliation is for — the webhook may simply have been
+     * dropped.
+     *
+     * This is NOT the scope for "what plan is the user on". See `governing`.
      */
     public function scopeNonTerminal(Builder $query): Builder
     {
-        return $query->whereIn('status', [
-            SubscriptionStatus::Trialing,
-            SubscriptionStatus::Active,
-            SubscriptionStatus::PastDue,
-            SubscriptionStatus::Paused,
-            SubscriptionStatus::Cancelled,
-        ]);
+        return $query->whereIn('status', SubscriptionStatus::nonTerminal());
+    }
+
+    /**
+     * The row that decides what the user may do and which plan the UI shows.
+     *
+     * Non-terminal MINUS pending. A `pending` row is an unpaid checkout, and
+     * treating it as current is how a failed payment ended up displaying the
+     * new plan as active — see the docblock on `SubscriptionStatus::Pending`.
+     *
+     * Both `EntitlementService` and `SubscriptionService::currentFor()` go
+     * through here so they cannot drift apart.
+     */
+    public function scopeGoverning(Builder $query): Builder
+    {
+        return $query->whereIn('status', SubscriptionStatus::governing());
     }
 
     public function scopeOwnedBy(Builder $query, int $userId): Builder

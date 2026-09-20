@@ -86,12 +86,38 @@ final class ExportController extends Controller
     }
 
     /**
-     * Download the file.
+     * Download the file — bearer-authenticated.
+     *
+     * For API clients that can set an Authorization header. The mobile app
+     * cannot, because it hands the URL to the OS downloader, so it uses the
+     * signed route instead. See `downloadSigned`.
      */
     public function download(string $export): StreamedResponse|JsonResponse
     {
-        $record = $this->findOrFail($export);
+        return $this->send($this->findOrFail($export));
+    }
 
+    /**
+     * Download the file — signed URL, no bearer token.
+     *
+     * `signed` middleware has already verified the HMAC over the whole URL by
+     * the time this runs, so the caller demonstrably holds a link this server
+     * minted for THIS export, minutes ago. That is why there is no `Auth::id()`
+     * check here and no `findOrFail`: there is no session to check against, and
+     * the uuid cannot be swapped for someone else's without breaking the
+     * signature.
+     */
+    public function downloadSigned(string $export): StreamedResponse|JsonResponse
+    {
+        $record = Export::query()->where('uuid', $export)->first();
+
+        abort_if($record === null, 404);
+
+        return $this->send($record);
+    }
+
+    private function send(Export $record): StreamedResponse|JsonResponse
+    {
         if ($record->status !== ExportStatus::Completed || $record->file_path === null) {
             return $this->error((string) __('export.not_ready'), ErrorCode::ExportNotReady);
         }

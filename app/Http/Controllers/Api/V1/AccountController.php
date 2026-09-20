@@ -12,7 +12,6 @@ use App\Models\Account;
 use App\Services\AccountService;
 use App\Traits\ApiResponser;
 use Dedoc\Scramble\Attributes\Group;
-use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -23,7 +22,7 @@ use Illuminate\Support\Facades\Auth;
 #[Group('Accounts', weight: 20)]
 final class AccountController extends Controller
 {
-    use ApiResponser, AuthorizesRequests;
+    use ApiResponser;
 
     public function __construct(
         private readonly AccountService $accountService,
@@ -62,7 +61,7 @@ final class AccountController extends Controller
      */
     public function show(Account $account): JsonResponse
     {
-        $this->authorize('view', $account);
+        $this->assertOwned($account);
 
         return $this->resource(new AccountResource($account->loadCount('entriesFrom')));
     }
@@ -72,7 +71,7 @@ final class AccountController extends Controller
      */
     public function update(UpdateAccount $request, Account $account): JsonResponse
     {
-        $this->authorize('update', $account);
+        $this->assertOwned($account);
 
         $account = $this->accountService->update($account, $request->validated());
 
@@ -84,7 +83,7 @@ final class AccountController extends Controller
      */
     public function destroy(Account $account): JsonResponse
     {
-        $this->authorize('delete', $account);
+        $this->assertOwned($account);
 
         $this->accountService->delete($account);
 
@@ -96,7 +95,7 @@ final class AccountController extends Controller
      */
     public function setMain(Account $account): JsonResponse
     {
-        $this->authorize('setMain', $account);
+        $this->assertOwned($account);
 
         return $this->resource(
             new AccountResource($this->accountService->setMain($account)),
@@ -137,5 +136,28 @@ final class AccountController extends Controller
             'holder_name_masked' => null,
             'accepts_transfers' => false,
         ]);
+    }
+
+    /**
+     * Ownership, checked directly rather than through the Gate.
+     *
+     * `authorize()` used to be here, and it dragged in Spatie's permission
+     * package: `permission.register_permission_check_method` installs a
+     * `Gate::before` hook that queries the permissions tables on the way past
+     * EVERY ability check. That is a database round trip, a dependency on a
+     * schema this ledger does not otherwise use, and a 500 waiting to happen —
+     * which is exactly what tapping an entry produced.
+     *
+     * AccountPolicy::view was `$user->id === $account->user_id` and nothing
+     * more, so the check is unchanged; only the machinery around it is gone.
+     * The policy file stays for anything that legitimately wants Gate semantics.
+     *
+     * 404 rather than 403: a 403 confirms that an account exists at that uuid,
+     * which is the one thing account-number enumeration needs. Everything else
+     * in this controller is careful about that and this should be too.
+     */
+    private function assertOwned(Account $account): void
+    {
+        abort_if((int) $account->user_id !== (int) Auth::id(), 404);
     }
 }

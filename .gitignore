@@ -5,6 +5,10 @@
 /public/storage
 /storage/*.key
 /storage/api-docs/*
+
+# The Firebase service account. Holding it means being able to push a
+# notification to every user of the app, so it never goes near the repository.
+/storage/app/firebase
 /vendor
 .env
 .env.backup
