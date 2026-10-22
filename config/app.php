@@ -16,7 +16,7 @@ return [
     'name' => env('APP_NAME', 'Laravel'),
 
     /*
-     * GST invoice number prefix — FT/2627/000001.
+     * Invoice number prefix — FT/2627/000001.
      *
      * `InvoiceService` reads `config('app.invoice_prefix')`. Without this line
      * the env var was silently ignored and every invoice used the hardcoded
@@ -27,6 +27,21 @@ return [
      * invoice is issued.
      */
     'invoice_prefix' => env('APP_INVOICE_PREFIX', 'FT'),
+
+    /*
+     * Who is selling — the block at the top of every invoice.
+     *
+     * No tax number, because there is none: the business is not GST-registered,
+     * and an unregistered business must not print GST on an invoice. Empty
+     * values are simply left off the document.
+     */
+    'company' => [
+        'name' => env('COMPANY_NAME') ?: env('APP_NAME', 'FinTrack'),
+        'address' => str_replace('\\n', "\n", (string) env('COMPANY_ADDRESS', '')),
+        'email' => env('COMPANY_EMAIL'),
+        'phone' => env('COMPANY_PHONE'),
+        'website' => env('COMPANY_WEBSITE'),
+    ],
 
     /*
     |--------------------------------------------------------------------------

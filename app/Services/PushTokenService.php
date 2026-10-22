@@ -37,11 +37,35 @@ final readonly class PushTokenService
         ?string $deviceType = null,
         ?string $deviceName = null,
     ): PushToken {
+        $platform = PushPlatform::fromDeviceType($deviceType);
+
+        /*
+         * Nothing changed, and we heard about it recently: answer without a write.
+         *
+         * Clients re-send their token on launch, and a client bug once sent it
+         * in a tight loop — each request an UPDATE on `push_tokens`, which is
+         * what turned a misbehaving phone into a crashed server. A token that
+         * already belongs to this user, on this platform, is healthy, and was
+         * touched in the last ten minutes needs no work at all. Anything that
+         * DOES differ — another account signing in on the same device, a token
+         * marked dead, a new platform — still falls through to the upsert.
+         */
+        $existing = PushToken::query()->where('token', $token)->first();
+
+        if ($existing instanceof PushToken
+            && (int) $existing->user_id === (int) $user->id
+            && $existing->platform === $platform
+            && $existing->failed_at === null
+            && $existing->last_used_at !== null
+            && $existing->last_used_at->gt(Carbon::now()->subMinutes(10))) {
+            return $existing;
+        }
+
         return PushToken::updateOrCreate(
             ['token' => $token],
             [
                 'user_id' => $user->id,
-                'platform' => PushPlatform::fromDeviceType($deviceType),
+                'platform' => $platform,
                 'device_name' => $deviceName !== null ? mb_substr($deviceName, 0, 120) : null,
                 // Alive again — see the docblock.
                 'failed_at' => null,

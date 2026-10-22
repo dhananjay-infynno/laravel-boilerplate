@@ -49,7 +49,7 @@ final class MandateRevoked extends Notification implements ShouldQueue
             // The date matters: access does NOT stop today. They paid through
             // the current period and they keep it.
             ->line((string) __('billing.mandate_revoked.line', ['date' => $date]))
-            ->action((string) __('billing.mandate_revoked.action'), url('/billing'));
+            ->action((string) __('billing.mandate_revoked.action'), rtrim((string) config('app.web_url'), '/').'/billing');
     }
 
     /**

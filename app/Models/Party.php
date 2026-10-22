@@ -25,7 +25,7 @@ class Party extends Model
     use BaseModel, HasFactory, HasUserActions, HasUuid, SoftDeletes;
 
     protected $fillable = [
-        'user_id', 'name', 'phone', 'email', 'type',
+        'user_id', 'name', 'phone', 'email', 'type', 'currency_code',
         'opening_balance', 'current_balance', 'notes',
     ];
 
@@ -60,6 +60,11 @@ class Party extends Model
         return $this->hasMany(Entry::class);
     }
 
+    public function transactions(): HasMany
+    {
+        return $this->hasMany(PartyTransaction::class);
+    }
+
     public function scopeOwnedBy(Builder $query, int $userId): Builder
     {
         return $query->where('user_id', $userId);
@@ -67,9 +72,12 @@ class Party extends Model
 
     public function scopeSearch(Builder $query, string $term): Builder
     {
-        return $query->where(function (Builder $q) use ($term): void {
-            $q->where('name', 'like', "%{$term}%")
-                ->orWhere('phone', 'like', "%{$term}%");
+        // LIKE wildcards in the user's own text are literal, not patterns.
+        $like = '%'.addcslashes($term, '%_\\').'%';
+
+        return $query->where(function (Builder $q) use ($like): void {
+            $q->where('name', 'like', $like)
+                ->orWhere('phone', 'like', $like);
         });
     }
 }

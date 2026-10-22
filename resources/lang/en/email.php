@@ -7,6 +7,7 @@ return [
     'greeting' => 'Hello :name,',
     'there' => 'there',
     'regards' => 'Best Regards,',
+    'rights' => 'All rights reserved.',
     'welcome_user' => [
         'subject' => 'Welcome to :app_name',
         'greeting' => 'Welcome to :app_name!',

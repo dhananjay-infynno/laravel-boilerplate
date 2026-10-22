@@ -6,6 +6,7 @@ namespace App\Services\Razorpay;
 
 use App\Contracts\PaymentGateway;
 use App\DataObjects\CheckoutIntent;
+use App\DataObjects\GatewayInvoice;
 use App\DataObjects\GatewaySubscription;
 use App\DataObjects\WebhookEvent;
 use App\Enums\SubscriptionStatus;
@@ -19,6 +20,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use RuntimeException;
 
 /**
@@ -52,19 +54,112 @@ final class RazorpayGateway implements PaymentGateway
         return strtoupper($currencyCode) === 'INR';
     }
 
+    /**
+     * POST /v1/customers, idempotently.
+     *
+     * `fail_existing: 0` makes Razorpay return the existing customer for this
+     * email/contact rather than erroring, so a retry after a timeout — or two
+     * checkouts racing — converges on one customer instead of minting two.
+     *
+     * Empty fields are dropped rather than sent as null: Razorpay validates
+     * `contact` when the key is present, and a customer with no phone on file
+     * would otherwise fail checkout before it started.
+     *
+     * @see https://razorpay.com/docs/api/customers/create/
+     */
     public function createCustomer(User $user): string
     {
-        $response = $this->client()->post('/customers', [
-            'name' => $user->name,
-            'email' => $user->email,
-            'contact' => $user->phone ?? $user->mobile_no,
-            'fail_existing' => 0, // Return the existing customer instead of erroring.
+        /*
+         * Every field is OPTIONAL at Razorpay, and every field is validated
+         * strictly when present. So each one is cleaned to Razorpay's rules,
+         * and dropped entirely when it cannot be made valid — a customer with
+         * no name beats a checkout that fails on "The name format is invalid".
+         */
+        $response = $this->client()->post('/customers', array_filter([
+            'name' => $this->customerName($user),
+            'email' => $this->customerEmail($user),
+            'contact' => $this->customerContact($user),
+            'fail_existing' => 0,
             'notes' => ['user_uuid' => (string) $user->uuid],
-        ]);
+        ], static fn ($value): bool => $value !== null));
 
         $this->assertOk($response->json(), $response->status(), 'create customer');
 
         return (string) $response->json('id');
+    }
+
+    /**
+     * A name Razorpay will accept, or null to send none.
+     *
+     * Razorpay's rules: 3–50 characters; letters, numbers, spaces and
+     * ' - . _ ( ) @ / only; must start AND end with a letter, number, `.` or
+     * `)`. Real names break this constantly — "DJ" (too short, which is what
+     * failed for dj@yopmail.com), "A & B Traders", an emoji, Devanagari.
+     *
+     * Transliterated to ASCII first (Str::ascii — "Jösé" → "Jose"), then
+     * anything still outside the set becomes a space, then the edges are
+     * trimmed to a legal first/last character. Falls back to the email's
+     * local part; null if even that cannot be made valid, because `name` is
+     * optional and a nameless customer is better than a failed checkout.
+     *
+     * @see https://razorpay.com/docs/api/customers/create/
+     */
+    private function customerName(User $user): ?string
+    {
+        foreach ([(string) $user->name, Str::before((string) $user->email, '@')] as $candidate) {
+            $clean = Str::ascii($candidate);
+            $clean = (string) preg_replace("/[^A-Za-z0-9'\\-._()@\\/ ]+/", ' ', $clean);
+            $clean = (string) preg_replace('/\s+/', ' ', $clean);
+            $clean = mb_substr(trim($clean), 0, 50);
+            // Legal edges: letter, number, `.` or `)`.
+            $clean = (string) preg_replace('/^[^A-Za-z0-9.)]+|[^A-Za-z0-9.)]+$/', '', $clean);
+
+            if (mb_strlen($clean) >= 3) {
+                return $clean;
+            }
+        }
+
+        return null;
+    }
+
+    /** Razorpay caps email at 64 characters; anything else is left to its own validation. */
+    private function customerEmail(User $user): ?string
+    {
+        $email = trim((string) $user->email);
+
+        return $email !== '' && mb_strlen($email) <= 64 && filter_var($email, FILTER_VALIDATE_EMAIL) !== false
+            ? $email
+            : null;
+    }
+
+    /**
+     * Digits and a leading `+` only, 8–15 characters including country code.
+     *
+     * `mobile_no` is stored as typed — "98765 43210", "098765-43210" — with the
+     * country code in a separate column, so it is rebuilt here. Null when it
+     * cannot be made valid; contact is optional at Razorpay.
+     */
+    private function customerContact(User $user): ?string
+    {
+        $raw = (string) ($user->phone ?: $user->mobile_no);
+
+        if (trim($raw) === '') {
+            return null;
+        }
+
+        $hasPlus = str_starts_with(trim($raw), '+');
+        $digits = (string) preg_replace('/\D+/', '', $raw);
+        $country = (string) preg_replace('/\D+/', '', (string) $user->country_code);
+
+        // A local number with a separate country code: "+91" + "9876543210".
+        if (! $hasPlus && $country !== '' && ! str_starts_with($digits, $country)) {
+            $digits = $country.ltrim($digits, '0');
+        }
+
+        $contact = ($hasPlus || $country !== '' ? '+' : '').$digits;
+        $length = strlen($digits);
+
+        return $length >= 8 && strlen($contact) <= 15 ? $contact : null;
     }
 
     public function createPlan(Plan $plan, PlanPrice $price): string
@@ -86,7 +181,7 @@ final class RazorpayGateway implements PaymentGateway
         return (string) $response->json('id');
     }
 
-    public function createSubscription(User $user, PlanPrice $price): CheckoutIntent
+    public function createSubscription(User $user, PlanPrice $price, ?CarbonImmutable $startAt = null): CheckoutIntent
     {
         $plan = $price->plan;
 
@@ -96,11 +191,31 @@ final class RazorpayGateway implements PaymentGateway
             throw new RuntimeException("Plan {$price->plan_id} has no Razorpay plan id. Run plans:sync-gateway.");
         }
 
-        $response = $this->client()->post('/subscriptions', [
+        $now = CarbonImmutable::now();
+
+        /*
+         * `expire_by`: an unpaid checkout dies at Razorpay after a day.
+         *
+         * Razorpay's default is 30 YEARS. Every abandoned checkout used to stay
+         * payable that long — so a link found in an old email and paid next
+         * year would start a second live subscription beside whatever the
+         * customer holds by then. A day is plenty to finish paying.
+         *
+         * Left off for a continuation that starts within the day, where an
+         * expiry before the start date is not a combination worth risking.
+         */
+        $expireBy = $startAt === null || $startAt->gt($now->addHours(25))
+            ? $now->addDay()->getTimestamp()
+            : null;
+
+        $response = $this->client()->post('/subscriptions', array_filter([
             'plan_id' => $price->gateway_plan_id,
             'total_count' => $this->totalCount($plan->interval->value),
             'quantity' => 1,
             'customer_notify' => 1,
+            // A continuation: authorised now, first charge when the old one ends.
+            'start_at' => $startAt?->getTimestamp(),
+            'expire_by' => $expireBy,
             /*
              * The mandate ceiling, NOT the plan price — see config/razorpay.php.
              * Authorising Rs 2,000 once means a later upgrade never sends the
@@ -111,7 +226,9 @@ final class RazorpayGateway implements PaymentGateway
                 'user_uuid' => (string) $user->uuid,
                 'plan_code' => (string) $plan->code,
             ],
-        ]);
+            // Null-only filter: `start_at`/`expire_by` drop out when unset, while
+            // `quantity: 1`, `customer_notify: 1` and the empty `addons` stay.
+        ], static fn ($value): bool => $value !== null));
 
         $this->assertOk($response->json(), $response->status(), 'create subscription');
 
@@ -190,6 +307,99 @@ final class RazorpayGateway implements PaymentGateway
             gatewayPlanId: $data['plan_id'] ?? null,
             paidCount: (int) ($data['paid_count'] ?? 0),
             raw: $data,
+            nextChargeAt: $this->moment($data['charge_at'] ?? null),
+            gatewayCustomerId: $data['customer_id'] ?? null,
+        );
+    }
+
+    /**
+     * GET /v1/invoices?subscription_id=…
+     *
+     * Paged by `count`/`skip`; Razorpay caps a page at 100. A monthly plan
+     * reaches 100 invoices after eight years, so the loop is a guard against
+     * that rather than something that runs twice today. Bounded at 20 pages so
+     * a misbehaving response can never spin forever inside a renewal lock.
+     *
+     * @see https://razorpay.com/docs/api/payments/subscriptions/fetch-invoices/
+     */
+    public function fetchSubscriptionInvoices(string $gatewaySubscriptionId): array
+    {
+        $invoices = [];
+
+        for ($page = 0; $page < 20; $page++) {
+            $response = $this->client()->get('/invoices', [
+                'subscription_id' => $gatewaySubscriptionId,
+                'count' => 100,
+                'skip' => $page * 100,
+            ]);
+
+            $this->assertOk($response->json(), $response->status(), 'fetch subscription invoices');
+
+            $items = (array) $response->json('items', []);
+
+            foreach ($items as $item) {
+                $invoices[] = $this->toInvoice((array) $item);
+            }
+
+            if (count($items) < 100) {
+                break;
+            }
+        }
+
+        /*
+         * Oldest first, by the period each one covers.
+         *
+         * Razorpay returns newest first. Replaying missed renewals out of order
+         * would advance the period to the latest cycle and then — on the older
+         * one — have the period-end idempotency guard see a DIFFERENT end date
+         * and move it backwards.
+         */
+        usort(
+            $invoices,
+            static fn (GatewayInvoice $a, GatewayInvoice $b): int => ($a->billingStart?->getTimestamp() ?? 0)
+                <=> ($b->billingStart?->getTimestamp() ?? 0),
+        );
+
+        return $invoices;
+    }
+
+    public function fetchPaymentMethod(string $gatewayPaymentId): ?string
+    {
+        $response = $this->client()->get("/payments/{$gatewayPaymentId}");
+
+        // Informational only. A failure here must not abort a renewal that has
+        // already established the money moved — the row is written without it.
+        if (! $response->successful()) {
+            return null;
+        }
+
+        $method = $response->json('method');
+
+        return is_string($method) && $method !== '' ? $method : null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function toInvoice(array $data): GatewayInvoice
+    {
+        return new GatewayInvoice(
+            gatewayInvoiceId: (string) ($data['id'] ?? ''),
+            gatewaySubscriptionId: (string) ($data['subscription_id'] ?? ''),
+            status: (string) ($data['status'] ?? ''),
+            // Paise → rupees here and only here. See the class docblock.
+            amount: Money::fromPaise((int) ($data['amount'] ?? 0)),
+            amountPaid: Money::fromPaise((int) ($data['amount_paid'] ?? 0)),
+            amountDue: Money::fromPaise((int) ($data['amount_due'] ?? 0)),
+            currencyCode: strtoupper((string) ($data['currency'] ?? 'INR')),
+            gatewayPaymentId: filled($data['payment_id'] ?? null) ? (string) $data['payment_id'] : null,
+            gatewayCustomerId: filled($data['customer_id'] ?? null) ? (string) $data['customer_id'] : null,
+            billingStart: $this->moment($data['billing_start'] ?? null),
+            billingEnd: $this->moment($data['billing_end'] ?? null),
+            issuedAt: $this->moment($data['issued_at'] ?? null),
+            paidAt: $this->moment($data['paid_at'] ?? null),
+            shortUrl: filled($data['short_url'] ?? null) ? (string) $data['short_url'] : null,
+            raw: $data,
         );
     }
 
@@ -263,6 +473,8 @@ final class RazorpayGateway implements PaymentGateway
             failureCode: $payment['error_code'] ?? null,
             failureMessage: $payment['error_description'] ?? null,
             raw: $payload,
+            nextChargeAt: $this->moment($subscription['charge_at'] ?? null),
+            gatewayCustomerId: $subscription['customer_id'] ?? ($payment['customer_id'] ?? null),
         );
     }
 

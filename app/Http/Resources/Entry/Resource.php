@@ -56,6 +56,11 @@ final class Resource extends JsonResource
             'account_number' => (string) $this->resource->toAccount->account_number,
         ]);
 
+        $data['party'] = $this->whenLoaded('party', fn (): ?array => $this->resource->party === null ? null : [
+            'uuid' => (string) $this->resource->party->uuid,
+            'name' => (string) $this->resource->party->name,
+        ]);
+
         $data['category'] = $this->whenLoaded('category', fn (): array => [
             'uuid' => (string) $this->resource->category->uuid,
             'name' => (string) $this->resource->category->name,

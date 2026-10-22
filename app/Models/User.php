@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\Permission as PermissionEnum;
 use App\Enums\UserStatus;
 use App\Observers\UserObserver;
 use App\Traits\BaseModel;
@@ -107,14 +108,14 @@ class User extends Authenticatable implements HasLocalePreference, OAuthenticata
         'referred_by_user_id',
         'is_suspended',
         'suspended_reason',
+        // Starts the 30-day erasure clock. `accounts:purge` reads it.
+        'deletion_requested_at',
         // Billing identity. Snapshot onto the invoice at issue time, so editing
         // these never rewrites a document already filed.
         'billing_name',
         'billing_address',
         'billing_city',
         'billing_postal_code',
-        'state_code',
-        'gstin',
     ];
 
     protected $hidden = [
@@ -180,9 +181,17 @@ class User extends Authenticatable implements HasLocalePreference, OAuthenticata
         return $this->hasOne(UserSequence::class);
     }
 
+    /**
+     * The language every notification to this person is sent in — emails,
+     * push and in-app alike. Laravel's notification sender calls this and
+     * switches locale around each send, queued or not.
+     *
+     * Only a language the operator still offers; someone whose language was
+     * switched off gets English rather than a half-translated email.
+     */
     public function preferredLocale(): string
     {
-        return $this->locale ?? config('app.locale');
+        return \App\Support\Language::resolve($this->locale) ?? \App\Support\Language::fallback();
     }
 
     protected function casts(): array
@@ -209,11 +218,43 @@ class User extends Authenticatable implements HasLocalePreference, OAuthenticata
             'pin_enabled' => 'boolean',
             'biometric_enabled' => 'boolean',
             'is_suspended' => 'boolean',
+            'deletion_requested_at' => 'immutable_datetime',
             'created_at' => 'immutable_datetime',
             'updated_at' => 'immutable_datetime',
             'deleted_at' => 'immutable_datetime',
             'status' => UserStatus::class,
         ];
+    }
+
+    /**
+     * What this account may do in the admin area, as the CLIENT should see it.
+     *
+     * ── Why not just `getAllPermissions()` ──────────────────────────────────
+     *
+     * That reads `role_has_permissions`, and a super-admin's authority does not
+     * live there — it is a `Gate::before` rule in `AppServiceProvider`, so a
+     * permission added to the enum this morning is enforced as held but has no
+     * row behind it. Returning the rows alone would hand the panel a list that
+     * disagrees with the server: the nav item stays hidden while the endpoint
+     * behind it answers 200.
+     *
+     * A rendering hint, and only that. Every admin route re-checks server-side,
+     * so a client that forged this list would collect a 403 the moment it tried
+     * to use it.
+     *
+     * Both callers — `AuthService::authPayload()` and `GET /me` — go through
+     * here. They held two copies of the same expression once and drifted; that
+     * cost a release.
+     *
+     * @return list<string>
+     */
+    public function staffPermissions(): array
+    {
+        if ($this->hasRole(PermissionEnum::SUPER_ADMIN_ROLE)) {
+            return PermissionEnum::values();
+        }
+
+        return $this->getAllPermissions()->pluck('name')->values()->all();
     }
 
     protected function name(): Attribute

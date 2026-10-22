@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Account\ReorderAccounts;
 use App\Http\Requests\Account\StoreAccount;
 use App\Http\Requests\Account\UpdateAccount;
 use App\Http\Resources\Account\Resource as AccountResource;
@@ -13,7 +14,6 @@ use App\Services\AccountService;
 use App\Traits\ApiResponser;
 use Dedoc\Scramble\Attributes\Group;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
 /**
@@ -106,15 +106,9 @@ final class AccountController extends Controller
     /**
      * Apply a manual ordering.
      */
-    public function reorder(Request $request): JsonResponse
+    public function reorder(ReorderAccounts $request): JsonResponse
     {
-        $validated = $request->validate([
-            'accounts' => ['required', 'array', 'min:1', 'max:100'],
-            'accounts.*.uuid' => ['required', 'uuid'],
-            'accounts.*.sort_order' => ['required', 'integer', 'min:0', 'max:9999'],
-        ]);
-
-        $this->accountService->reorder((int) Auth::id(), $validated['accounts']);
+        $this->accountService->reorder((int) Auth::id(), $request->validated('accounts'));
 
         return $this->success(null, (string) __('account.reordered'));
     }

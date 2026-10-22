@@ -56,7 +56,7 @@ final class DunningReminder extends Notification implements ShouldQueue
                 'days' => (int) $days,
                 'date' => $date,
             ]))
-            ->action((string) __('billing.dunning.action'), url('/billing'));
+            ->action((string) __('billing.dunning.action'), rtrim((string) config('app.web_url'), '/').'/billing');
     }
 
     /**

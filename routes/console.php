@@ -28,8 +28,17 @@ Schedule::command('transfers:notify-expiring')->hourly()->withoutOverlapping();
 | and both would fight over the same rows.
 */
 
+// Every ten minutes: webhooks that reached us and were stored but never
+// applied — worker down, job killed by a deploy, five failed attempts. Razorpay
+// will not resend these; from its side delivery succeeded.
+Schedule::command('billing:replay-webhooks')
+    ->everyTenMinutes()
+    ->withoutOverlapping();
+
 // Hourly: catch dropped renewal webhooks quickly. Narrow by default — only
-// subscriptions that look suspect.
+// subscriptions whose period or next charge has passed, or that are past due.
+// Recovers missed charges (payment, invoice, receipt) through the same
+// engine as `billing:renew`, and never sends customers anything.
 Schedule::command('billing:reconcile')
     ->hourly()
     ->withoutOverlapping()
@@ -59,4 +68,25 @@ Schedule::command('telescope:prune --hours=24')->daily();
 Schedule::command('pulse:purge')->daily();
 
 // To permanently delete soft-deleted records after X days
+/*
+ * The deletion promise.
+ *
+ * `AccountDeletionController` tells the customer their account is erased after
+ * 30 days. This is what does it — and until it was scheduled, nothing did.
+ *
+ * 03:30, after the export purge and before the working day: it is a long
+ * transaction per account and there is no reason for it to contend with real
+ * traffic. `withoutOverlapping` because a slow night must not start a second
+ * pass over the same accounts.
+ */
+Schedule::command('accounts:purge')->dailyAt('03:30')->withoutOverlapping();
+
+/*
+ * NOT scheduled, deliberately.
+ *
+ * `system:hard-delete-data` force-deletes every soft-deleted row of every
+ * model past a retention window — including entries somebody corrected last
+ * month, which are recoverable records rather than rubbish. It is a blunt
+ * instrument kept for manual use; `accounts:purge` above is the targeted one.
+ */
 // Schedule::command('system:hard-delete-data')->daily();

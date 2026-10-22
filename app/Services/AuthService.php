@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Actions\Auth\StartTrialAction;
+use App\Enums\AppSetting;
 use App\Enums\UserOtpFor;
 use App\Enums\UserStatus;
 use App\Exceptions\Domain\InvalidCredentialsException;
 use App\Exceptions\Domain\InvalidOtpException;
 use App\Exceptions\Domain\OtpExpiredException;
 use App\Exceptions\Domain\PasswordResetFailedException;
+use App\Exceptions\Domain\RegistrationClosedException;
 use App\Exceptions\Domain\UserInactiveException;
 use App\Http\Resources\User\Resource as UserResource;
 use App\Http\Resources\Setting\UserSettingResource;
@@ -50,10 +52,34 @@ class AuthService
      */
     public function register(array $inputs): array
     {
+        /*
+         * Signups can be closed from the admin panel.
+         *
+         * The switch exists for the hours when you need it and cannot ship:
+         * a bot run creating accounts, a pricing change mid-flight, a launch
+         * going badly. Existing accounts are untouched — this only refuses NEW
+         * ones, so nobody already using the app is locked out by it.
+         *
+         * First in the method, before anything is written.
+         */
+        if (! AppSetting::enabled(AppSetting::RegistrationOpen)) {
+            throw new RegistrationClosedException;
+        }
+
         // `name` is a computed accessor, not a column; the others are handled
         // separately. None may reach create().
         $referralCode = $inputs['referral_code'] ?? null;
         unset($inputs['name'], $inputs['referral_code'], $inputs['password_confirmation']);
+
+        /*
+         * Start them in the language they signed up in.
+         *
+         * SetLocale has already resolved the sign-up screen's language (sent as
+         * X-Locale) to one that is translated and on offer — so the OTP email
+         * and the welcome email below arrive in the language of the screen the
+         * customer was just reading, rather than in English by default.
+         */
+        $inputs['locale'] = app()->getLocale();
 
         $user = User::create($inputs);
         $user->assignRole(config('site.roles.user'));
@@ -359,6 +385,22 @@ class AuthService
             'settings' => $user->settings === null
                 ? null
                 : new UserSettingResource($user->settings),
+
+            /*
+             * What this account may DO, for the client to render against.
+             *
+             * An empty array for every customer, which is almost everybody —
+             * the permission map is cached by Spatie, so this costs nothing on
+             * the hot path.
+             *
+             * It is a rendering HINT and never a gate. The admin API re-checks
+             * every one of these server-side on every request; a client that
+             * forged the list would get a 403 the moment it tried to use it.
+             * Without it the admin shell would have to discover its own
+             * abilities by calling endpoints and catching 403s, which means
+             * rendering a nav item, fetching it, and hiding it again.
+             */
+            'permissions' => $user->staffPermissions(),
         ];
     }
 

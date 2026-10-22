@@ -18,16 +18,15 @@ final class TransferExpiring extends TransferNotification
 {
     protected function title(): string
     {
-        return 'Transfer expires tomorrow';
+        return (string) __('notifications.transfer.expiring.title');
     }
 
     protected function body(): string
     {
-        return sprintf(
-            '%s from %s is still waiting on you. It lapses in 24 hours if nobody answers.',
-            $this->amount(),
-            $this->senderName(),
-        );
+        return (string) __('notifications.transfer.expiring.body', [
+            'amount' => $this->amount(),
+            'name' => $this->senderName(),
+        ]);
     }
 
     protected function type(): string
@@ -37,6 +36,6 @@ final class TransferExpiring extends TransferNotification
 
     private function senderName(): string
     {
-        return (string) ($this->transfer->user?->name ?: 'someone');
+        return (string) ($this->transfer->user?->name ?: __('notifications.transfer.someone'));
     }
 }

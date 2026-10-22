@@ -63,32 +63,8 @@ return [
     'total_count' => [
         'month' => (int) env('RAZORPAY_TOTAL_COUNT_MONTHLY', 120),
         'year' => (int) env('RAZORPAY_TOTAL_COUNT_YEARLY', 10),
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | GST
-    |--------------------------------------------------------------------------
-    |
-    | 18% on SaaS sold in India, and prices are INCLUSIVE — a consumer product
-    | advertising Rs 99 and charging Rs 116.82 loses conversions and generates
-    | refund requests.
-    |
-    | So Rs 99 = Rs 83.90 base + Rs 15.10 GST. Invoices must show the split,
-    | your GSTIN, the customer's state (CGST+SGST same state, otherwise IGST)
-    | and the SAC code. Have a CA review the first invoice.
-    |
-    */
-
-    'gst' => [
-        'enabled' => (bool) env('RAZORPAY_GST_ENABLED', true),
-        'rate' => (float) env('RAZORPAY_GST_RATE', 18.0),
-        'inclusive' => (bool) env('RAZORPAY_GST_INCLUSIVE', true),
-        'gstin' => env('COMPANY_GSTIN'),
-        'state_code' => env('COMPANY_STATE_CODE'),
-        // 997331 — licensing services for the right to use software. Confirm
-        // with your CA before the first invoice goes out.
-        'sac_code' => env('RAZORPAY_SAC_CODE', '997331'),
+        // The `dev_weekly` test plan only. A year of weekly cycles.
+        'week' => (int) env('RAZORPAY_TOTAL_COUNT_WEEKLY', 52),
     ],
 
 ];

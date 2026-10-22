@@ -80,10 +80,14 @@ class UserService
 
     public function updateLocale(array $inputs): array
     {
-        Auth::user()->update(['locale' => $inputs['locale']]);
-        App::setLocale($inputs['locale']);
+        // Validated by the controller against the operator's allow-list; the
+        // raw value used to go straight into the column and into setLocale().
+        $locale = strtolower((string) $inputs['locale']);
 
-        $data['message'] = __('entity.entityUpdated', ['entity' => 'Language']);
+        Auth::user()->update(['locale' => $locale]);
+        App::setLocale($locale);
+
+        $data['message'] = __('setting.updated');
 
         return $data;
     }

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Http\Resources\Setting;
 
 use App\Models\UserSetting;
+use App\Support\Currency;
+use App\Support\Language;
 use Dedoc\Scramble\Attributes\SchemaName;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -65,6 +67,47 @@ final class UserSettingResource extends JsonResource
          */
         $data['pin_set'] = $user !== null && filled($user->app_pin_hash);
         $data['biometric_enabled'] = (bool) ($user->biometric_enabled ?? false);
+
+        /*
+         * Currency lives on `users`, not `user_settings`.
+         *
+         * It was already there and already feeds new account creation, so a
+         * second column on this table would be two places holding one fact —
+         * and the one that drifts is whichever the next feature forgets to
+         * write. It is surfaced HERE because it is a setting from the
+         * customer's point of view, whatever table it sits in.
+         *
+         * `decimal_places` on the row beside it is a different thing entirely:
+         * that is a display preference, this is a property of the money.
+         */
+        $code = strtoupper((string) ($user->currency_code ?? Currency::fallback()));
+
+        $data['currency_code'] = $code;
+        $data['currency_symbol'] = Currency::symbol($code);
+
+        /*
+         * What the picker may offer, resolved server-side.
+         *
+         * The operator's allow-list is a runtime setting, so a client holding
+         * its own hardcoded list would show currencies that the API then
+         * refuses — a dropdown whose options fail validation. Sending the list
+         * with the settings means there is exactly one answer to "what may I
+         * choose", and it arrives with the thing being chosen.
+         */
+        $data['available_currencies'] = Currency::forClient();
+
+        /*
+         * Language lives on `users.locale` (it drives email and push too), so
+         * the unused `user_settings.language` column is overwritten here with
+         * the real answer.
+         *
+         * The EFFECTIVE language, not the stored one: if the operator has since
+         * switched the customer's language off, they get English — and the
+         * client renders whatever this says, so it can never show a language
+         * the server will not answer in.
+         */
+        $data['language'] = Language::resolve($user?->locale) ?? Language::fallback();
+        $data['available_languages'] = Language::forClient();
 
         return $data;
     }

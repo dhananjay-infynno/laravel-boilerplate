@@ -106,7 +106,18 @@ final class EntitlementService
             // hand out free months.
             SubscriptionStatus::Trialing => $this->isFuture($subscription->trial_ends_at, $now),
 
-            SubscriptionStatus::Active => true,
+            /*
+             * Active — unless its scheduled cancellation date has passed.
+             *
+             * Cancelling keeps the row `active` until Razorpay's
+             * `subscription.cancelled` webhook lands at period end. If that
+             * webhook is lost, the date is the backstop: a plan the customer
+             * asked to end does not keep granting access because a message
+             * went missing. A plan that RENEWS is never cut off by date here —
+             * a late renewal webhook must not lock out somebody who paid.
+             */
+            SubscriptionStatus::Active => ! $subscription->cancel_at_period_end
+                || $this->isFuture($subscription->current_period_end, $now),
 
             // Cancelled but paid through the period — they keep what they paid for.
             SubscriptionStatus::Cancelled => $this->isFuture($subscription->current_period_end, $now),

@@ -7,28 +7,32 @@ namespace App\Services;
 use App\Enums\InvoiceStatus;
 use App\Models\Invoice;
 use App\Models\Payment;
+use App\Models\Plan;
+use App\Models\Subscription;
 use App\Models\User;
 use App\Support\Money;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
 /**
- * GST invoices.
+ * Invoices for subscription payments.
  *
- * These are LEGAL DOCUMENTS, not receipts, and the rules are not negotiable:
+ * The business is not GST-registered, so these carry NO tax: the amount on the
+ * invoice is exactly what left the customer's account. An unregistered business
+ * may not show tax on an invoice at all, which is why there is no tax column,
+ * no GSTIN and no tax split anywhere in this flow.
+ *
+ * The rules that still apply to any invoice series:
  *
  *  1. Numbers are SEQUENTIAL and GAP-FREE within a financial year. A gap is a
- *     question from an auditor you cannot answer.
+ *     question from an accountant you cannot answer.
  *  2. A number, once issued, is IMMUTABLE. Corrections are a credit note, never
  *     an edit.
- *  3. Billing details are SNAPSHOT at issue time. A user editing their address
- *     must not silently rewrite last year's tax record.
+ *  3. Billing details are SNAPSHOT at issue time. A user editing their name or
+ *     address must not silently rewrite last year's records.
  *
  * The Indian financial year runs 1 April to 31 March, and the series RESETS on
- * 1 April. Numbering by calendar year is a common and expensive mistake.
- *
- * Have a CA review the first invoice this produces. The format below is
- * conventional, not authoritative.
+ * 1 April.
  */
 final readonly class InvoiceService
 {
@@ -36,7 +40,7 @@ final readonly class InvoiceService
      * Issue an invoice for a captured payment.
      *
      * Idempotent on payment_id: a replayed `payment.captured` must not produce a
-     * second tax document for the same money.
+     * second invoice for the same money.
      */
     public function issueFor(Payment $payment): Invoice
     {
@@ -49,12 +53,14 @@ final readonly class InvoiceService
         /** @var User $user */
         $user = $payment->user()->firstOrFail();
 
-        $total = Money::normalise((string) $payment->amount);
-        [$taxable, $tax] = $this->split($total);
+        $subscription = $payment->subscription_id !== null
+            ? Subscription::query()->with('plan')->find($payment->subscription_id)
+            : null;
 
+        $total = Money::normalise((string) $payment->amount);
         $issuedAt = CarbonImmutable::now();
 
-        return DB::transaction(function () use ($payment, $user, $total, $taxable, $tax, $issuedAt): Invoice {
+        return DB::transaction(function () use ($payment, $user, $subscription, $total, $issuedAt): Invoice {
             $number = $this->nextNumber($issuedAt);
 
             return Invoice::create([
@@ -62,52 +68,15 @@ final readonly class InvoiceService
                 'subscription_id' => $payment->subscription_id,
                 'payment_id' => $payment->id,
                 'invoice_number' => $number,
-                'amount' => $taxable,
-                'tax_amount' => $tax,
+                'amount' => $total,
                 'total_amount' => $total,
                 'currency_code' => (string) $payment->currency_code,
                 'status' => InvoiceStatus::Paid,
                 'issued_at' => $issuedAt,
                 'paid_at' => $payment->paid_at ?? $issuedAt,
-                'billing_details' => $this->snapshot($user, $tax),
+                'billing_details' => $this->snapshot($user, $subscription, $payment),
             ]);
         });
-    }
-
-    /**
-     * Split an INCLUSIVE total into taxable value and tax.
-     *
-     * Prices are GST-inclusive (config/razorpay.php) — Rs 99 means Rs 99 leaves
-     * the customer's account. So the taxable value is BACKED OUT:
-     *
-     *     taxable = total / (1 + rate/100)
-     *     tax     = total - taxable
-     *
-     * Tax is computed by SUBTRACTION, never as `taxable * rate`. Rounding both
-     * halves independently produces sums that miss the total by a paisa, and an
-     * invoice whose parts do not add up is a rejected filing.
-     *
-     * @return array{0: string, 1: string} [taxable, tax]
-     */
-    public function split(string $total): array
-    {
-        if (! (bool) config('razorpay.gst.enabled', true)) {
-            return [$total, Money::ZERO];
-        }
-
-        $rate = (string) config('razorpay.gst.rate', 18.0);
-
-        if (! (bool) config('razorpay.gst.inclusive', true)) {
-            $tax = Money::div(Money::mul($total, $rate), '100');
-
-            return [$total, $tax];
-        }
-
-        $divisor = Money::add('1', Money::div($rate, '100'));
-        $taxable = Money::div($total, $divisor);
-        $tax = Money::sub($total, $taxable);
-
-        return [$taxable, $tax];
     }
 
     /**
@@ -157,40 +126,42 @@ final readonly class InvoiceService
     }
 
     /**
-     * Frozen copy of who was billed and how the tax was composed.
+     * Frozen copy of who was billed and for what.
      *
-     * CGST+SGST when the customer is in the same state as the supplier, IGST
-     * otherwise. Getting this wrong means the customer cannot claim input
-     * credit, and they will notice.
+     * The plan is snapshot too: renaming "Pro" next year must not change what
+     * last year's invoice says was bought.
      *
      * @return array<string, mixed>
      */
-    private function snapshot(User $user, string $tax): array
+    private function snapshot(User $user, ?Subscription $subscription, Payment $payment): array
     {
-        $supplierState = (string) config('razorpay.gst.state_code', '');
-        $customerState = (string) ($user->state_code ?? '');
-        $intraState = $supplierState !== '' && $supplierState === $customerState;
-
-        $half = Money::div($tax, '2');
+        $plan = $subscription?->plan;
 
         return [
-            // billing_name first: a B2B customer is billed as the company, not
-            // as the person who happens to hold the login.
+            // billing_name first: a business customer is billed as the company,
+            // not as the person who happens to hold the login.
             'customer_name' => (string) ($user->billing_name ?: $user->name),
             'customer_email' => (string) $user->email,
+            'customer_phone' => $user->phone ? trim(((string) $user->country_code).' '.$user->phone) : null,
             'customer_address' => $user->billing_address,
             'customer_city' => $user->billing_city,
             'customer_postal_code' => $user->billing_postal_code,
-            'customer_gstin' => $user->gstin,
-            'customer_state_code' => $customerState ?: null,
-            'supplier_gstin' => config('razorpay.gst.gstin'),
-            'supplier_state_code' => $supplierState ?: null,
-            'sac_code' => config('razorpay.gst.sac_code'),
-            'gst_rate' => config('razorpay.gst.rate'),
-            'place_of_supply' => $customerState ?: $supplierState,
-            'tax_breakup' => $intraState
-                ? ['cgst' => $half, 'sgst' => $half, 'igst' => Money::ZERO]
-                : ['cgst' => Money::ZERO, 'sgst' => Money::ZERO, 'igst' => $tax],
+            'plan_code' => $plan instanceof Plan ? (string) $plan->code : null,
+            'plan_name' => $plan instanceof Plan ? (string) $plan->name : null,
+            'plan_interval' => $plan instanceof Plan ? $this->intervalValue($plan) : null,
+            'payment_method' => $payment->method,
+            'payment_reference' => $payment->gateway_payment_id,
         ];
+    }
+
+    private function intervalValue(Plan $plan): ?string
+    {
+        $interval = $plan->interval;
+
+        if ($interval instanceof \BackedEnum) {
+            return (string) $interval->value;
+        }
+
+        return $interval === null ? null : (string) $interval;
     }
 }

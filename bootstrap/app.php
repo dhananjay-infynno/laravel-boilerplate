@@ -2,6 +2,7 @@
 
 use App\Enums\ErrorCode;
 use App\Exceptions\Domain\DomainException;
+use App\Http\Middleware\EnsureAdmin;
 use App\Http\Middleware\EnsureCanWrite;
 use App\Http\Middleware\EnsureSingleSession;
 use App\Http\Middleware\Idempotent;
@@ -12,6 +13,7 @@ use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Foundation\Application;
 use App\Http\Middleware\MarkNotificationsAsRead;
+use Spatie\Permission\Middleware\PermissionMiddleware;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Validation\ValidationException;
@@ -49,6 +51,23 @@ return Application::configure(basePath: dirname(__DIR__))
             'single.session' => EnsureSingleSession::class,
             'can.write' => EnsureCanWrite::class,
             'idempotent' => Idempotent::class,
+            /*
+             * The admin door: authenticated, not suspended, holds
+             * `admin.access`. Mounted on the GROUP, so a new admin endpoint is
+             * protected by living in the right file rather than by someone
+             * remembering a policy.
+             */
+            'admin' => EnsureAdmin::class,
+
+            /*
+             * Per-route authority, from Spatie. Roles are data and permissions
+             * are the contract, so routes name a PERMISSION —
+             * `permission:users.suspend` — never a role. There is deliberately
+             * no `role:` alias registered: one is all it takes for someone to
+             * write `role:admin` on a route and quietly reintroduce the
+             * hardcoding this replaced.
+             */
+            'permission' => PermissionMiddleware::class,
         ]);
         $middleware->group('api', [
             'throttle:api',

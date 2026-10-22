@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1;
 
 use App\Enums\ErrorCode;
-use App\Enums\SubscriptionStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Billing\CancelSubscription;
 use App\Http\Requests\Billing\ChangePlan;
 use App\Http\Requests\Billing\Checkout;
+use App\Http\Requests\Billing\RenewSubscription;
 use App\Http\Requests\Billing\VerifyCheckout;
 use App\Http\Resources\Billing\InvoiceResource;
 use App\Http\Resources\Billing\PaymentResource;
@@ -19,14 +19,16 @@ use App\Models\Invoice;
 use App\Models\Payment;
 use App\Models\Plan;
 use App\Models\Subscription;
+use App\Services\Billing\CustomerBillingService;
+use App\Services\Billing\InvoiceRenderer;
 use App\Services\PaymentGatewayManager;
 use App\Services\SubscriptionService;
 use App\Traits\ApiResponser;
 use Dedoc\Scramble\Attributes\Group;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Storage;
-use Symfony\Component\HttpFoundation\StreamedResponse;
+use Illuminate\Http\Response;
 
 /**
  * Billing.
@@ -45,7 +47,48 @@ final class SubscriptionController extends Controller
     public function __construct(
         private readonly SubscriptionService $subscriptions,
         private readonly PaymentGatewayManager $gateways,
+        private readonly CustomerBillingService $billing,
     ) {}
+
+    /**
+     * Where the customer stands, and the ONE thing they can do about it.
+     *
+     * Both apps render this rather than reasoning about raw statuses — see
+     * `App\DataObjects\BillingState` for the actions. Syncs from Razorpay on
+     * the way in when a due date has passed, so a stale "next due" date is
+     * corrected the first time somebody looks at it.
+     */
+    public function state(): JsonResponse
+    {
+        /** @var \App\Models\User $user */
+        $user = Auth::user();
+
+        $state = $this->billing->state($user);
+
+        return $this->success([
+            'subscription' => $state->subscription instanceof Subscription
+                ? new SubscriptionResource($state->subscription->loadMissing('plan'))
+                : null,
+        ] + $state->toArray());
+    }
+
+    /**
+     * Pay, finish, continue or renew — whichever `state` says applies.
+     *
+     * Never creates a second live subscription: a failed renewal is paid on
+     * the SAME subscription, and a new one is only made when nothing is live.
+     * Returns the page to open, in the same shape as checkout, plus `mode`.
+     */
+    public function renew(RenewSubscription $request): JsonResponse
+    {
+        $intent = $this->billing->renew($request->user(), $request->validated('plan_code'));
+
+        return $this->success($intent, match ($intent['mode'] ?? null) {
+            'pay_invoice' => 'Opening your pending payment.',
+            'continue' => 'Set up AutoPay to keep your plan. Nothing is charged until your current period ends.',
+            default => (string) __('billing.checkout_created'),
+        });
+    }
 
     /**
      * List selectable plans.
@@ -191,26 +234,16 @@ final class SubscriptionController extends Controller
     }
 
     /**
-     * Undo a pending cancellation.
+     * "Keep my plan" after cancelling.
      *
-     * Only valid while the period has not lapsed — after that the mandate is
-     * gone and the user has to go through checkout again.
+     * This called Razorpay's `/resume`, which only applies to PAUSED
+     * subscriptions, so it failed for every cancellation. Razorpay cannot undo
+     * a scheduled cancellation at all; keeping the plan is a continuation that
+     * starts when the current period ends. Same engine as `renew`.
      */
-    public function resume(): JsonResponse
+    public function resume(RenewSubscription $request): JsonResponse
     {
-        $subscription = Subscription::query()
-            ->where('user_id', Auth::id())
-            ->where('status', SubscriptionStatus::Cancelled)
-            ->latest('id')
-            ->first();
-
-        if (! $subscription instanceof Subscription) {
-            return $this->error((string) __('billing.nothing_to_resume'), ErrorCode::NotFound, 404);
-        }
-
-        $updated = $this->subscriptions->resume($subscription);
-
-        return $this->resource(new SubscriptionResource($updated->load('plan')), (string) __('billing.resumed'));
+        return $this->renew($request);
     }
 
     /**
@@ -240,46 +273,68 @@ final class SubscriptionController extends Controller
     }
 
     /**
-     * Download an invoice PDF.
+     * An invoice, as printable HTML, for the app to turn into a PDF.
+     *
+     * The phone renders this with `expo-print` into a real PDF file on the
+     * device and hands it to the share sheet — so the server needs no PDF
+     * library, and Hindi and Gujarati are shaped by the phone's own fonts.
      *
      * Scoped by user_id in the query, not by an authorize() call after the
-     * fact — an IDOR on a tax document leaks the customer's name, address and
-     * GSTIN.
-     */
-    public function downloadInvoice(string $invoice): StreamedResponse|JsonResponse
-    {
-        return $this->sendInvoice(
-            Invoice::query()->where('user_id', Auth::id())->where('uuid', $invoice)->first(),
-        );
-    }
-
-    /**
-     * Invoice PDF over a signed URL, no bearer token.
+     * fact — an IDOR here leaks another customer's name, email and address.
      *
-     * The app opens this with the OS so the PDF lands in the system viewer, and
-     * the OS carries none of the app's headers — the bearer route answered 401
-     * to every tap. `signed` middleware has already verified an HMAC over the
-     * whole URL, so the caller holds a link this server minted for THIS invoice
-     * minutes ago; the uuid cannot be swapped without breaking the signature.
+     * Rendered in the language of the request (the app's current language),
+     * which is the language the customer is reading the app in.
+     *
+     * The web app asks for `?interactive=1` — the same page with its "Download
+     * PDF" toolbar — and writes it into a new tab, which keeps the request on
+     * the cookie-authenticated proxy instead of a link to the API host.
+     *
+     * @response array{data: array{html: string, file_name: string, invoice_number: string}}
      */
-    public function downloadInvoiceSigned(string $invoice): StreamedResponse|JsonResponse
+    public function downloadInvoice(Request $request, string $invoice, InvoiceRenderer $renderer): JsonResponse
     {
-        return $this->sendInvoice(Invoice::query()->where('uuid', $invoice)->first());
-    }
+        $record = Invoice::query()->where('user_id', Auth::id())->where('uuid', $invoice)->first();
 
-    private function sendInvoice(?Invoice $record): StreamedResponse|JsonResponse
-    {
-        if (! $record instanceof Invoice || $record->pdf_path === null) {
+        if (! $record instanceof Invoice) {
             return $this->error((string) __('billing.invoice_not_found'), ErrorCode::NotFound, 404);
         }
 
-        return response()->streamDownload(
-            function () use ($record): void {
-                echo Storage::disk('local')->get((string) $record->pdf_path);
-            },
-            "invoice-{$record->invoice_number}.pdf",
-            ['Content-Type' => 'application/pdf'],
-        );
+        return $this->success([
+            'html' => $renderer->html($record, interactive: $request->boolean('interactive'), locale: app()->getLocale()),
+            'file_name' => $renderer->fileName($record),
+            'invoice_number' => (string) $record->invoice_number,
+        ]);
+    }
+
+    /**
+     * The invoice as a web page, over a signed URL — no bearer token.
+     *
+     * The web app opens this in a new tab; the page carries a Download PDF
+     * button and, when opened with `#print`, raises the print dialog itself so
+     * the customer only has to pick "Save as PDF". A browser tab carries none
+     * of the app's headers, so the signature IS the authentication: minted for
+     * THIS invoice minutes ago, and the uuid cannot be swapped without breaking
+     * it.
+     *
+     * Always in the invoice owner's language — nobody else can open it.
+     */
+    public function downloadInvoiceSigned(string $invoice, InvoiceRenderer $renderer): Response|JsonResponse
+    {
+        $record = Invoice::query()->where('uuid', $invoice)->first();
+
+        if (! $record instanceof Invoice) {
+            return $this->error((string) __('billing.invoice_not_found'), ErrorCode::NotFound, 404);
+        }
+
+        return response($renderer->html($record, interactive: true), 200, [
+            'Content-Type' => 'text/html; charset=UTF-8',
+            // A customer document: never cached by a proxy, never indexed,
+            // never framed by somebody else's page.
+            'Cache-Control' => 'private, no-store',
+            'X-Robots-Tag' => 'noindex, nofollow',
+            'X-Frame-Options' => 'DENY',
+            'Referrer-Policy' => 'no-referrer',
+        ]);
     }
 
     /**

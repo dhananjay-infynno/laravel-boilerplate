@@ -1,7 +1,7 @@
 <!doctype html>
 @php
     $locale = app()->getLocale();
-    $isRtl = $locale === 'ar';
+    $isRtl = (config('languages.catalogue.'.$locale.'.dir') ?? 'ltr') === 'rtl';
 @endphp
 <html lang="{{ $locale }}" dir="{{ $isRtl ? 'rtl' : 'ltr' }}">
 @include('emails.includes.header', ['isRtl' => $isRtl])
@@ -31,7 +31,7 @@
 
             <div class="footer">
                 <p>
-                    © {{ date('Y') }} {{ config('app.name') }}. All rights reserved.
+                    © {{ date('Y') }} {{ config('app.name') }}. {{ __('email.rights') }}
                 </p>
             </div>
         </div>

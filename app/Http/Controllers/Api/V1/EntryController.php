@@ -41,6 +41,7 @@ final class EntryController extends Controller
     #[QueryParameter('filter[date_from]', description: 'Y-m-d, inclusive.')]
     #[QueryParameter('filter[date_to]', description: 'Y-m-d, inclusive.')]
     #[QueryParameter('filter[search]', description: 'Remarks, reference number, or serial number.')]
+    #[QueryParameter('filter[party_uuid]', description: 'Entries linked to one party.')]
     #[QueryParameter('limit')]
     #[QueryParameter('cursor')]
     public function index(Request $request): JsonResponse
@@ -71,6 +72,7 @@ final class EntryController extends Controller
     public function store(StoreEntry $request): JsonResponse
     {
         $result = $this->entryService->create($request->toData());
+        $result['entry']->load(['fromAccount', 'toAccount', 'party']);
 
         return $this->success([
             'entry' => new EntryResource($result['entry']),
@@ -85,7 +87,7 @@ final class EntryController extends Controller
     {
         $this->assertOwned($entry);
 
-        $entry->load(['fromAccount', 'toAccount', 'category', 'balances']);
+        $entry->load(['fromAccount', 'toAccount', 'category', 'balances', 'party' => fn ($q) => $q->withTrashed()]);
 
         return $this->resource(new EntryResource($entry));
     }

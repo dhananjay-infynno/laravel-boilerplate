@@ -13,7 +13,7 @@ use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Issues the GST invoice for a captured payment and emails the receipt.
+ * Issues the invoice for a captured payment and emails the receipt.
  *
  * Queued rather than inline in the webhook handler: numbering takes a row lock
  * on `invoice_sequence`, which every concurrent payment contends for. Holding
@@ -41,7 +41,7 @@ final class IssueInvoiceJob implements ShouldQueue
             return;
         }
 
-        // Only captured payments get a tax invoice. Issuing one for a failed or
+        // Only captured payments get an invoice. Issuing one for a failed or
         // merely authorised payment puts a number in the series for money that
         // never arrived — and the number cannot be reused.
         if ($payment->status !== PaymentStatus::Captured) {

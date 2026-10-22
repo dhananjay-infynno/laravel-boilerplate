@@ -76,6 +76,19 @@ class UserController extends Controller
             'settings' => $user->settings === null
                 ? null
                 : new UserSettingResource($user->settings),
+
+            /*
+             * Must match `AuthService::authPayload()` — see the symmetry note
+             * above, which is the whole reason this method exists in this shape.
+             *
+             * The clients mirror both payloads into the same store slot, so a
+             * field present at login and absent here is worse than a field
+             * missing from both: the admin nav would appear on sign-in and
+             * vanish a second later when `/me` landed and overwrote it.
+             *
+             * A rendering hint only. Every admin route re-checks server-side.
+             */
+            'permissions' => $user->staffPermissions(),
         ]);
     }
 
@@ -122,7 +135,11 @@ class UserController extends Controller
      */
     public function updateLocale(Request $request): JsonResponse
     {
-        $data = $this->userService->updateLocale($request->all());
+        $validated = $request->validate([
+            'locale' => ['required', 'string', 'max:5', new \App\Rules\EnabledLanguage],
+        ]);
+
+        $data = $this->userService->updateLocale($validated);
 
         return $this->success($data);
     }

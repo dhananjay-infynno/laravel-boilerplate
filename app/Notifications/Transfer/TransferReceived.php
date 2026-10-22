@@ -16,16 +16,15 @@ final class TransferReceived extends TransferNotification
 {
     protected function title(): string
     {
-        return 'Money on its way';
+        return (string) __('notifications.transfer.received.title');
     }
 
     protected function body(): string
     {
-        return sprintf(
-            '%s wants to send you %s. Accept to receive it — nothing moves until you do.',
-            $this->senderName(),
-            $this->amount(),
-        );
+        return (string) __('notifications.transfer.received.body', [
+            'name' => $this->senderName(),
+            'amount' => $this->amount(),
+        ]);
     }
 
     protected function type(): string
@@ -48,6 +47,6 @@ final class TransferReceived extends TransferNotification
      */
     private function senderName(): string
     {
-        return (string) ($this->transfer->user?->name ?: 'Someone');
+        return (string) ($this->transfer->user?->name ?: __('notifications.transfer.someone'));
     }
 }

@@ -63,6 +63,41 @@ final class SettingController extends Controller
             ])->save();
         }
 
+        /*
+         * `currency_code` is also a `users` column, for the same structural
+         * reason — it predates `user_settings` and already feeds new account
+         * creation. Validated against the operator's allow-list by
+         * `EnabledCurrency`, so by the time it lands here it is a code that is
+         * both known and on offer.
+         *
+         * This changes what the NEXT account defaults to. It deliberately does
+         * not touch `accounts.currency_code` on any existing book: that is what
+         * the money in it is denominated in, and rewriting it would re-label
+         * every historical entry without converting a single figure.
+         */
+        if ($request->has('currency_code')) {
+            $user->forceFill([
+                'currency_code' => strtoupper((string) $request->input('currency_code')),
+            ])->save();
+        }
+
+        /*
+         * Language is `users.locale`, for the same reason again: it is what
+         * Laravel reads (`preferredLocale()`) to decide which language every
+         * email, push and in-app notification goes out in. Keeping the choice
+         * in one column means the app, the web and the inbox can never
+         * disagree about which language this person reads.
+         *
+         * The confirmation below is then sent in the NEW language — switching
+         * to Hindi and being told so in English reads as if it did not work.
+         */
+        if ($request->has('language')) {
+            $language = strtolower((string) $request->input('language'));
+
+            $user->forceFill(['locale' => $language])->save();
+            app()->setLocale($language);
+        }
+
         return $this->success($this->present($settings->refresh()), (string) __('setting.updated'));
     }
 

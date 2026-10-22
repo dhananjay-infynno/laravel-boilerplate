@@ -61,13 +61,26 @@ final class AccountDeletionController extends Controller
             );
         }
 
-        // TODO(phase-5): schedule PurgeDeletedAccountJob at +30 days and mail a
-        // cancellation link. Suspending and revoking is the part that MUST
-        // happen synchronously; the purge is deliberately deferred.
+        /*
+         * `deletion_requested_at` starts the clock, and `accounts:purge` —
+         * scheduled daily — carries the deletion out once the window closes.
+         *
+         * This used to be a TODO, and the purge genuinely never happened: the
+         * only cleanup command in the app operates on soft-deleted rows, and
+         * these accounts are suspended rather than trashed, so it would not
+         * have found them even when it was scheduled. The message below has
+         * been promising erasure that nothing performed.
+         *
+         * The timestamp is its own column rather than `updated_at`, which any
+         * later write would bump — silently restarting a 30-day countdown.
+         */
         $user->forceFill([
             'is_suspended' => true,
             'suspended_reason' => 'deletion_requested',
             'status' => UserStatus::INACTIVE,
+            // `??=` so a second request does not extend the wait. Someone who
+            // asks twice is not asking for another month.
+            'deletion_requested_at' => $user->deletion_requested_at ?? now(),
         ])->save();
 
         $this->sessions->endAll($user, 'account_deleted');

@@ -28,5 +28,15 @@ final readonly class GatewaySubscription
         public ?string $gatewayPlanId = null,
         public int $paidCount = 0,
         public array $raw = [],
+        /**
+         * Razorpay's `charge_at` — when it will next try to collect.
+         *
+         * This is what `subscriptions.next_billing_at` is for, and nothing used
+         * to write it, so the admin Upcoming Payments screen (which filters on
+         * that column) was permanently empty.
+         */
+        public ?CarbonImmutable $nextChargeAt = null,
+        /** Set by Razorpay once the customer authorises the mandate. */
+        public ?string $gatewayCustomerId = null,
     ) {}
 }

@@ -15,16 +15,15 @@ final class TransferAccepted extends TransferNotification
 {
     protected function title(): string
     {
-        return 'Transfer accepted';
+        return (string) __('notifications.transfer.accepted.title');
     }
 
     protected function body(): string
     {
-        return sprintf(
-            '%s accepted your %s transfer. The money has left your account.',
-            $this->recipientName(),
-            $this->amount(),
-        );
+        return (string) __('notifications.transfer.accepted.body', [
+            'name' => $this->recipientName(),
+            'amount' => $this->amount(),
+        ]);
     }
 
     protected function type(): string
@@ -45,6 +44,6 @@ final class TransferAccepted extends TransferNotification
     /** On the sender's row, the counterparty is the recipient. */
     private function recipientName(): string
     {
-        return (string) ($this->transfer->counterpartyUser?->name ?: 'The recipient');
+        return (string) ($this->transfer->counterpartyUser?->name ?: __('notifications.transfer.the_recipient'));
     }
 }

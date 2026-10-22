@@ -195,7 +195,12 @@ return [
         'use_external_transfer_endpoint' => 'External transfers must be created through the external-transfers endpoint.',
         'pin_format' => 'The app lock code must be 4 or 6 digits.',
         'weak_pin' => 'Choose a less predictable code — avoid repeated digits and simple sequences.',
-        'gstin_format' => 'That does not look like a valid GSTIN. It should be 15 characters, for example 27AAPFU0939F1ZV.',
+        'currency_unknown' => 'That is not a currency this app knows.',
+        'currency_not_offered' => 'That currency is not currently on offer.',
+        'currency_list_unknown' => 'Not in the currency catalogue: :codes.',
+        'language_unknown' => 'That is not a language this app is translated into.',
+        'language_not_offered' => 'That language is not currently on offer.',
+        'language_list_unknown' => 'Not in the language catalogue: :codes.',
     ],
 
 ];

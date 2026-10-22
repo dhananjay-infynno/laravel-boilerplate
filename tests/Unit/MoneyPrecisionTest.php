@@ -245,33 +245,6 @@ final class MoneyPrecisionTest extends TestCase
         $this->assertTrue(Money::equals($manual, Money::sum($values)));
     }
 
-    /* --------------------------------------------------------- GST split */
-
-    #[Test]
-    public function gst_split_reconciles_to_the_original_total(): void
-    {
-        /*
-         * Prices are GST-INCLUSIVE, so the taxable value is backed out and the
-         * tax is the REMAINDER. Computing both independently
-         * (`taxable = total / 1.18`, `tax = taxable * 0.18`) produces halves
-         * that miss the total by a paisa — and an invoice whose parts do not
-         * add up is a rejected filing.
-         *
-         * This mirrors InvoiceService::split() and asserts the property that
-         * matters: the pieces always sum back to the whole.
-         */
-        foreach (['99', '999', '129', '1299', '1', '0.01', '12345.67'] as $total) {
-            $divisor = Money::add('1', Money::div('18', '100'));
-            $taxable = Money::div($total, $divisor);
-            $tax = Money::sub($total, $taxable);
-
-            $this->assertTrue(
-                Money::equals(Money::add($taxable, $tax), $total),
-                "GST split of {$total} does not reconcile: {$taxable} + {$tax}",
-            );
-        }
-    }
-
     /* ------------------------------------------------------------- misc */
 
     #[Test]

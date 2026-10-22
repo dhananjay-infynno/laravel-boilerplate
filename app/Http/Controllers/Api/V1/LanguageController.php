@@ -1,61 +1,40 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers\Api\V1;
 
-use App\Traits\ApiResponser;
-use Illuminate\Http\Request;
-use App\Services\LanguageService;
-use Illuminate\Http\JsonResponse;
 use App\Http\Controllers\Controller;
+use App\Support\Language;
+use App\Traits\ApiResponser;
 use Dedoc\Scramble\Attributes\Group;
+use Illuminate\Http\JsonResponse;
 
 /**
- * @tags Languages
+ * The languages a customer can pick, before they have signed in.
+ *
+ * The sign-in, sign-up and forgot-password screens offer a language switch, and
+ * they run before there is a settings payload to read `available_languages`
+ * from. This is that list, and nothing else — the same rows, from the same
+ * `Support\Language::forClient()`, so the two can never disagree.
+ *
+ * Replaces the boilerplate's `config/language.php` + `lang/*.json` endpoint,
+ * which listed English only and served translation files that did not exist.
  */
 #[Group('Languages', weight: 20)]
-class LanguageController extends Controller
+final class LanguageController extends Controller
 {
     use ApiResponser;
 
-    private LanguageService $langService;
-
-    public function __construct()
-    {
-        $this->langService = new LanguageService;
-    }
-
     /**
-     * List.
+     * Languages on offer.
      *
      * @unauthenticated
      *
-     * @response array{
-     *     data: array<int, array{
-     *         id: string,
-     *         name: string,
-     *         lable: string,
-     *         rtl: bool
-     *     }>
-     * }
+     * @response array{data: array<int, array{code: string, name: string, native: string, enabled: bool}>}
      */
-    public function index(Request $request): JsonResponse
+    public function index(): JsonResponse
     {
-        $data = $this->langService->collection();
-
-        return $this->success($data, 200);
-    }
-
-    /**
-     * Show.
-     *
-     * @unauthenticated
-     *
-     * @response array<string, mixed>
-     */
-    public function show(string $language): JsonResponse
-    {
-        $data = $this->langService->resource($language);
-
-        return $this->success($data, 200);
+        return $this->success(Language::forClient());
     }
 }

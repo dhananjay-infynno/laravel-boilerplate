@@ -16,16 +16,15 @@ final class TransferDeclined extends TransferNotification
 {
     protected function title(): string
     {
-        return 'Transfer declined';
+        return (string) __('notifications.transfer.declined.title');
     }
 
     protected function body(): string
     {
-        return sprintf(
-            '%s declined your %s transfer. Nothing has left your account.',
-            $this->recipientName(),
-            $this->amount(),
-        );
+        return (string) __('notifications.transfer.declined.body', [
+            'name' => $this->recipientName(),
+            'amount' => $this->amount(),
+        ]);
     }
 
     protected function type(): string
@@ -41,6 +40,6 @@ final class TransferDeclined extends TransferNotification
 
     private function recipientName(): string
     {
-        return (string) ($this->transfer->counterpartyUser?->name ?: 'The recipient');
+        return (string) ($this->transfer->counterpartyUser?->name ?: __('notifications.transfer.the_recipient'));
     }
 }

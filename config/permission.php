@@ -44,7 +44,17 @@ return [
          * default value but you may easily change it to any table you like.
          */
 
-        // 'permissions' => 'permissions',
+        /*
+         * Un-commented. The boilerplate shipped this package ROLES-ONLY: this
+         * key and the two below were commented out, and so were the matching
+         * `Schema::create` calls in `2024_04_03_061225_create_permission_tables`.
+         * Spatie then resolves `table_names.permissions` to null and every
+         * permission query becomes `select * from ``` — which surfaces as
+         * "Table 'permissions' doesn't exist".
+         *
+         * `12-RBAC.md` depends on permissions existing, so all three are back.
+         */
+        'permissions' => 'permissions',
 
         /*
          * When using the "HasPermissions" trait from this package, we need to know which
@@ -52,7 +62,7 @@ return [
          * basic default value but you may easily change it to any table you like.
          */
 
-        // 'model_has_permissions' => 'model_has_permissions',
+        'model_has_permissions' => 'model_has_permissions',
 
         /*
          * When using the "HasRoles" trait from this package, we need to know which
@@ -68,7 +78,7 @@ return [
          * basic default value but you may easily change it to any table you like.
          */
 
-        // 'role_has_permissions' => 'role_has_permissions',
+        'role_has_permissions' => 'role_has_permissions',
     ],
 
     'column_names' => [

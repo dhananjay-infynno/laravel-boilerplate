@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace App\Contracts;
 
 use App\DataObjects\CheckoutIntent;
+use App\DataObjects\GatewayInvoice;
 use App\DataObjects\GatewaySubscription;
 use App\DataObjects\WebhookEvent;
 use App\Models\Plan;
 use App\Models\PlanPrice;
 use App\Models\Subscription;
 use App\Models\User;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 
 /**
@@ -39,8 +41,16 @@ interface PaymentGateway
     /** Creates the plan on the gateway; returns its id for `plan_prices`. */
     public function createPlan(Plan $plan, PlanPrice $price): string;
 
-    /** Everything the client needs to open checkout. */
-    public function createSubscription(User $user, PlanPrice $price): CheckoutIntent;
+    /**
+     * Everything the client needs to open checkout.
+     *
+     * `$startAt` makes the first charge happen later rather than now. Used to
+     * CONTINUE a plan whose cancellation is scheduled: a cancelled gateway
+     * subscription can never be reactivated, so "keep my plan" means a new one
+     * that starts exactly when the old one ends — authorised today, charged
+     * then, no gap and no double charge.
+     */
+    public function createSubscription(User $user, PlanPrice $price, ?CarbonImmutable $startAt = null): CheckoutIntent;
 
     public function changePlan(Subscription $subscription, PlanPrice $newPrice, bool $atCycleEnd): void;
 
@@ -50,6 +60,31 @@ interface PaymentGateway
 
     /** The gateway's view of a subscription — used by the reconcile jobs. */
     public function fetchSubscription(string $gatewaySubscriptionId): GatewaySubscription;
+
+    /**
+     * Every billing cycle the gateway has raised for a subscription.
+     *
+     * The foundation of renewal recovery: a paid invoice whose payment we have
+     * no row for is a renewal this application missed.
+     *
+     * @return list<GatewayInvoice> oldest first
+     */
+    public function fetchSubscriptionInvoices(string $gatewaySubscriptionId): array;
+
+    /**
+     * The payment method for one payment — `upi`, `card`, `netbanking`…
+     *
+     * Not on the invoice, and wanted on the payment row: the admin Payments
+     * screen filters by it. Null when the gateway does not say.
+     */
+    public function fetchPaymentMethod(string $gatewayPaymentId): ?string;
+
+    /*
+     * There is deliberately no "send invoice link" method. Razorpay's
+     * `notify_by` refuses invoices raised by a subscription, so the link (the
+     * invoice's `short_url`) is delivered by `PaymentLinkNotice` through our
+     * own channels. See `Billing\RenewalService::maybeSendLink()`.
+     */
 
     /** @param  string|null  $amount  Null refunds in full. */
     public function refund(string $gatewayPaymentId, ?string $amount, string $reason): array;

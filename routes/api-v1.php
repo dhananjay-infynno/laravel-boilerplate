@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\V1\AccountDeletionController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\CountryController;
 use App\Http\Controllers\Api\V1\EntryController;
+use App\Http\Controllers\Api\V1\PartyController;
 use App\Http\Controllers\Api\V1\ExportController;
 use App\Http\Controllers\Api\V1\ExternalTransferController;
 use App\Http\Controllers\Api\V1\LanguageController;
@@ -42,7 +43,8 @@ Route::controller(AuthController::class)->group(function (): void {
     Route::post('reset-password', 'resetPassword')->middleware('throttle:5,60');
 });
 
-Route::apiResource('languages', LanguageController::class)->only(['index', 'show']);
+// The language switch on the sign-in screens. Public: it runs before sign-in.
+Route::get('languages', [LanguageController::class, 'index'])->name('languages.index');
 Route::get('countries', CountryController::class);
 Route::post('generate-signed-url', SignedUrlController::class);
 
@@ -75,8 +77,10 @@ Route::get('exports/{export}/file', [ExportController::class, 'downloadSigned'])
     ->name('exports.download.signed');
 
 /*
- * Invoice PDF — signed, for the same reason as the export above. The app opens
- * it in the system PDF viewer, which carries no Authorization header.
+ * Invoice page — signed, for the same reason as the export above. Printable
+ * HTML (no PDF library): a browser tab or an email link carries no
+ * Authorization header, so the signature is the credential. `#print` opens the
+ * print dialog, where the customer picks "Save as PDF".
  */
 Route::get('invoices/{invoice}/file', [SubscriptionController::class, 'downloadInvoiceSigned'])
     ->middleware('signed')
@@ -122,8 +126,9 @@ Route::group(['middleware' => ['auth:api', MarkNotificationsAsRead::class]], fun
          * payment.
          */
         Route::get('push-tokens', 'pushTokens');
-        Route::post('push-tokens', 'registerPushToken');
-        Route::delete('push-tokens', 'forgetPushToken');
+        // Tight per-account limit on writes — see `push-tokens` in AppServiceProvider.
+        Route::post('push-tokens', 'registerPushToken')->middleware('throttle:push-tokens');
+        Route::delete('push-tokens', 'forgetPushToken')->middleware('throttle:push-tokens');
     });
 
     Route::delete('media/{media}', [MediaController::class, 'destroy']);
@@ -181,6 +186,27 @@ Route::middleware(['auth:api', 'single.session'])->group(function (): void {
         Route::delete('entries/{entry}', [EntryController::class, 'destroy'])->name('entries.destroy');
     });
 
+    /* ----------------------------------------------------------------- Parties */
+
+    /*
+     * "Who owes me". Reads outside `can.write` like every other ledger read —
+     * a lapsed subscriber can still see who owes them, they just cannot add to
+     * it. Cash payments to a party are entries (`party_uuid`), not routes here.
+     */
+    Route::get('parties', [PartyController::class, 'index'])->name('parties.index');
+    Route::get('parties/{party}', [PartyController::class, 'show'])->name('parties.show');
+    Route::get('parties/{party}/statement', [PartyController::class, 'statement'])->name('parties.statement');
+
+    Route::middleware('can.write')->group(function (): void {
+        Route::post('parties', [PartyController::class, 'store'])->name('parties.store');
+        Route::patch('parties/{party}', [PartyController::class, 'update'])->name('parties.update');
+        Route::delete('parties/{party}', [PartyController::class, 'destroy'])->name('parties.destroy');
+        Route::post('parties/{party}/transactions', [PartyController::class, 'storeTransaction'])
+            ->name('parties.transactions.store');
+        Route::delete('parties/{party}/transactions/{transaction}', [PartyController::class, 'destroyTransaction'])
+            ->name('parties.transactions.destroy');
+    });
+
     /* ------------------------------------------------------ External transfers */
 
     Route::get('external-transfers/pending-count', [ExternalTransferController::class, 'pendingCount'])
@@ -221,6 +247,8 @@ Route::middleware(['auth:api', 'single.session'])->group(function (): void {
         Route::get('summary', 'summary')->name('summary');
         Route::get('chart', 'chart')->name('chart');
     });
+
+    Route::get('reports/party', [PartyController::class, 'outstanding'])->name('reports.party');
 
     /* ------------------------------------------------------ Export and flush */
 
@@ -292,6 +320,15 @@ Route::middleware(['auth:api', 'single.session'])->group(function (): void {
 Route::middleware(['auth:api'])->prefix('billing')->name('billing.')->group(function (): void {
     Route::get('subscription', [SubscriptionController::class, 'current'])->name('subscription');
 
+    // The ONE source of truth for the billing screen on both apps.
+    Route::get('state', [SubscriptionController::class, 'state'])->name('state');
+
+    // Pay the failed renewal / finish checkout / keep plan / renew — per `state`.
+    // Throttled like checkout: it can create a gateway subscription.
+    Route::post('renew', [SubscriptionController::class, 'renew'])
+        ->middleware('throttle:10,1')
+        ->name('renew');
+
     // 10/min: each call creates a real subscription object at the gateway, so
     // an unthrottled loop pollutes the Razorpay dashboard with dead records.
     Route::post('checkout', [SubscriptionController::class, 'checkout'])
@@ -308,7 +345,10 @@ Route::middleware(['auth:api'])->prefix('billing')->name('billing.')->group(func
         ->name('change-plan');
 
     Route::post('cancel', [SubscriptionController::class, 'cancel'])->name('cancel');
-    Route::post('resume', [SubscriptionController::class, 'resume'])->name('resume');
+    // Now "keep my plan": may create a continuation subscription, so throttled too.
+    Route::post('resume', [SubscriptionController::class, 'resume'])
+        ->middleware('throttle:10,1')
+        ->name('resume');
 
     Route::get('payments', [SubscriptionController::class, 'payments'])->name('payments');
     Route::get('invoices', [SubscriptionController::class, 'invoices'])->name('invoices');

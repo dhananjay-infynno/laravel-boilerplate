@@ -46,22 +46,17 @@ class UpdateProfile extends FormRequest
             'country_code' => ['sometimes', 'nullable', 'string', 'max:5'],
             'timezone' => ['sometimes', 'string', 'max:64', 'timezone'],
             'currency_code' => ['sometimes', 'string', 'size:3'],
-            'locale' => ['sometimes', 'string', 'max:5'],
+            'locale' => ['sometimes', 'string', 'max:5', new \App\Rules\EnabledLanguage],
 
             /*
              * Billing identity — optional, and deliberately so. A consumer on
-             * the Rs 99 plan supplies none of this; a required GSTIN field at
-             * checkout would cost conversions. It only matters for the B2B
-             * customers who ask for a proper tax invoice.
+             * the Rs 99 plan supplies none of this. It is printed on invoices
+             * for the customers who want a company name and address on them.
              */
             'billing_name' => ['sometimes', 'nullable', 'string', 'max:150'],
             'billing_address' => ['sometimes', 'nullable', 'string', 'max:500'],
             'billing_city' => ['sometimes', 'nullable', 'string', 'max:100'],
             'billing_postal_code' => ['sometimes', 'nullable', 'string', 'max:12'],
-            'state_code' => ['sometimes', 'nullable', 'string', 'size:2'],
-            // 15 characters in the statutory format. Validated here rather than
-            // trusted, because it is printed on a legal document.
-            'gstin' => ['sometimes', 'nullable', 'string', 'regex:/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/'],
         ] + MediaRule::rules(config('media.tags.profile'), true);
     }
 
@@ -103,15 +98,5 @@ class UpdateProfile extends FormRequest
         unset($data['name']);
 
         return $data;
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    public function messages(): array
-    {
-        return [
-            'gstin.regex' => (string) __('validation.custom_messages.gstin_format'),
-        ];
     }
 }

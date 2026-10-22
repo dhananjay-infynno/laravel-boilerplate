@@ -12,7 +12,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * A legal document.
+ * An invoice for a subscription payment. No tax — see InvoiceService.
  *
  * `billing_details` is a SNAPSHOT taken at issue time, never a join — a user
  * editing their address must not silently rewrite last year's tax records.
@@ -26,8 +26,8 @@ class Invoice extends Model
 
     protected $fillable = [
         'user_id', 'subscription_id', 'payment_id', 'invoice_number',
-        'amount', 'tax_amount', 'total_amount', 'currency_code', 'status',
-        'issued_at', 'paid_at', 'pdf_path', 'billing_details',
+        'amount', 'total_amount', 'currency_code', 'status',
+        'issued_at', 'paid_at', 'billing_details',
     ];
 
     /** BaseModel reads this off OTHER instances, so it must be public. */
@@ -41,7 +41,6 @@ class Invoice extends Model
     {
         return [
             'amount' => 'decimal:2',
-            'tax_amount' => 'decimal:2',
             'total_amount' => 'decimal:2',
             'status' => InvoiceStatus::class,
             'billing_details' => 'array',

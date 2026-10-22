@@ -85,6 +85,7 @@ final class StoreEntry extends FormRequest
 
             $this->resolveCategory($validator);
             $this->resolveParty($validator);
+            $this->checkPartyFits($validator, $type, $from ?? $to);
         });
     }
 
@@ -144,6 +145,41 @@ final class StoreEntry extends FormRequest
         }
 
         $this->resolved['category_uuid'] = $id !== null ? (int) $id : null;
+    }
+
+    /**
+     * A party is the other side of a payment, so it belongs on money in or
+     * money out — never on a move between the user's own accounts. And the
+     * party's balance is one currency: a dollar payment cannot be added to a
+     * rupee balance.
+     */
+    private function checkPartyFits(Validator $validator, EntryType $type, ?int $accountId): void
+    {
+        $partyId = $this->resolved['party_uuid'] ?? null;
+
+        if ($partyId === null) {
+            return;
+        }
+
+        if ($type !== EntryType::CreditEntry && $type !== EntryType::DebitEntry) {
+            $validator->errors()->add('party_uuid', (string) __('party.errors.only_credit_debit'));
+
+            return;
+        }
+
+        if ($accountId === null) {
+            return;
+        }
+
+        $accountCurrency = Account::query()->whereKey($accountId)->value('currency_code');
+        $partyCurrency = Party::query()->whereKey($partyId)->value('currency_code');
+
+        if ($accountCurrency !== null && $partyCurrency !== null && $accountCurrency !== $partyCurrency) {
+            $validator->errors()->add('party_uuid', (string) __('party.errors.currency_mismatch', [
+                'party' => $partyCurrency,
+                'account' => $accountCurrency,
+            ]));
+        }
     }
 
     private function resolveParty(Validator $validator): void

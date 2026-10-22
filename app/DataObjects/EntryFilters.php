@@ -35,6 +35,8 @@ final readonly class EntryFilters
         /** Matches remarks, reference_no, or the serial number. */
         public ?string $search = null,
         public int $perPage = 25,
+        /** Entries linked to one party — its cash side. */
+        public ?string $partyUuid = null,
     ) {}
 
     public static function fromRequest(Request $request): self
@@ -54,6 +56,7 @@ final readonly class EntryFilters
             // Capped. An unbounded `limit` is a trivial way to make the server
             // serialise a hundred thousand rows into memory.
             perPage: min(100, max(1, (int) ($request->input('limit') ?? 25))),
+            partyUuid: self::clean($filter['party_uuid'] ?? $request->input('party_uuid')),
         );
     }
 
@@ -65,7 +68,8 @@ final readonly class EntryFilters
             || $this->direction !== null
             || $this->dateFrom !== null
             || $this->dateTo !== null
-            || $this->search !== null;
+            || $this->search !== null
+            || $this->partyUuid !== null;
     }
 
     private static function clean(mixed $value): ?string

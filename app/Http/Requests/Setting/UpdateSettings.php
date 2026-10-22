@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Http\Requests\Setting;
 
 use App\Models\Account;
+use App\Rules\EnabledCurrency;
+use App\Rules\EnabledLanguage;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
 
@@ -24,9 +26,21 @@ final class UpdateSettings extends FormRequest
     {
         return [
             'decimal_places' => ['sometimes', 'integer', 'between:0,4'],
+            /*
+             * Validated against what the OPERATOR has enabled, not the whole
+             * catalogue. A picker that only offers five currencies but an API
+             * that accepts thirteen is an allow-list in name only — the rule
+             * has to live where the write happens.
+             */
+            'currency_code' => ['sometimes', 'string', 'size:3', new EnabledCurrency],
             'theme' => ['sometimes', 'in:light,dark,system'],
             'theme_color' => ['sometimes', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
-            'language' => ['sometimes', 'string', 'max:5'],
+            /*
+             * The app/web/email language. Only what the operator offers — the
+             * picker shows `available_languages`, and the rule has to live
+             * where the write happens or the allow-list is decoration.
+             */
+            'language' => ['sometimes', 'string', 'max:5', new EnabledLanguage],
             'show_print_option' => ['sometimes', 'boolean'],
             'allow_external_transfers' => ['sometimes', 'boolean'],
             'require_pin_on_open' => ['sometimes', 'boolean'],
@@ -78,10 +92,21 @@ final class UpdateSettings extends FormRequest
      */
     public function payload(): array
     {
-        // `biometric_enabled` is excluded here and applied to the USER by the
-        // controller — passing it to `user_settings->update()` would silently do
-        // nothing, since there is no such column on that table.
-        $data = $this->safe()->except(['default_account_uuid', 'biometric_enabled']);
+        /*
+         * `biometric_enabled`, `currency_code` and `language` are excluded here
+         * and applied
+         * to the USER by the controller — both are columns on `users`, not on
+         * `user_settings`, so passing either to `$settings->update()` would
+         * silently do nothing. Silently, because mass assignment drops unknown
+         * keys rather than complaining: the request would return 200 with the
+         * old value, which is the worst possible shape for a settings bug.
+         */
+        $data = $this->safe()->except([
+            'default_account_uuid',
+            'biometric_enabled',
+            'currency_code',
+            'language',
+        ]);
 
         if ($this->has('default_account_uuid')) {
             // An explicit null clears the default; an absent key leaves it be.

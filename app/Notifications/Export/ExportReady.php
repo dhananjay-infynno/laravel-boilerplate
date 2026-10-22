@@ -57,7 +57,7 @@ final class ExportReady extends Notification implements ShouldQueue
             // The expiry is the actionable part — a download link the user
             // discovers three weeks later is worse than no email.
             ->line((string) __('export.mail.expiry'))
-            ->action((string) __('export.mail.action'), url('/exports'));
+            ->action((string) __('export.mail.action'), rtrim((string) config('app.web_url'), '/').'/export');
     }
 
     /**

@@ -10,6 +10,7 @@ use App\Enums\PaymentStatus;
 use App\Enums\SubscriptionStatus;
 use App\Enums\WebhookEventType;
 use App\Exceptions\Domain\DowngradeBlockedException;
+use App\Jobs\Billing\CancelGatewaySubscriptionJob;
 use App\Jobs\Billing\IssueInvoiceJob;
 use App\Models\Account;
 use App\Models\Payment;
@@ -19,11 +20,13 @@ use App\Models\Subscription;
 use App\Models\User;
 use App\Notifications\Billing\MandateRevoked as MandateRevokedNotice;
 use App\Notifications\Billing\PaymentFailedNotice;
+use App\Services\Billing\GatewayCustomerService;
 use App\Support\Dates;
 use App\Support\Money;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 /**
  * The subscription state machine — `docs/03-BILLING.md` §5.
@@ -47,18 +50,49 @@ final readonly class SubscriptionService
     public function __construct(
         private PaymentGatewayManager $gateways,
         private EntitlementService $entitlements,
+        private GatewayCustomerService $customers,
     ) {}
 
     /**
      * Start checkout. Creates the gateway subscription and a LOCAL row that is
      * not yet active — activation waits for the webhook.
+     *
+     * ── ONE live subscription per customer ──────────────────────────────────
+     *
+     * This is the rule the whole of billing now hangs off, and the bug it
+     * closes was real: renewing created a second Razorpay subscription beside
+     * the first, nothing cancelled the first at Razorpay, and both renewed.
+     *
+     *   - A customer holding a PAID subscription (active, past due, paused)
+     *     cannot open another checkout. Past due pays its open invoice; active
+     *     changes plan; ending-soon continues via `$continues`. The caller —
+     *     `CustomerBillingService::renew()` — routes each of those.
+     *
+     *   - Every abandoned checkout is cancelled AT RAZORPAY before a new one is
+     *     created, not merely marked expired here — an abandoned checkout is
+     *     still payable at Razorpay, and paying it starts a second mandate.
+     *
+     * ── `$continues`: keeping a plan whose cancellation is scheduled ────────
+     *
+     * Razorpay cannot undo a scheduled cancellation, and a cancelled
+     * subscription can never be reactivated. So "keep my plan" is a NEW
+     * subscription whose first charge is the moment the old one ends —
+     * authorised now, charged then. No gap, no overlap, no double charge.
      */
-    public function checkout(User $user, string $planCode): CheckoutIntent
-    {
+    public function checkout(
+        User $user,
+        string $planCode,
+        ?Subscription $continues = null,
+    ): CheckoutIntent {
         $gateway = $this->gateways->for($user);
 
         /** @var Plan $plan */
         $plan = Plan::query()->where('code', $planCode)->where('is_active', true)->firstOrFail();
+
+        // Second lock behind the hidden plan list: a ₹1 test plan is never sold in production.
+        if ($plan->isDevOnly() && app()->isProduction()) {
+            throw new ConflictHttpException((string) __('billing.plan_unavailable'));
+        }
 
         /** @var PlanPrice $price */
         $price = PlanPrice::query()
@@ -72,23 +106,41 @@ final readonly class SubscriptionService
 
         $current = $this->currentFor((int) $user->id);
 
-        $intent = $gateway->createSubscription($user, $price);
+        $startAt = $this->guardSingleLive($current, $continues);
 
-        DB::transaction(function () use ($user, $plan, $price, $gateway, $intent, $current): void {
+        /*
+         * The gateway customer exists BEFORE anything can be charged.
+         *
+         * Created once per user and reused, so every payment Razorpay records
+         * traces to a customer carrying our user uuid in its notes. Razorpay
+         * attaches the customer to the subscription itself at authorisation —
+         * its API refuses a customer_id here — so this is the record we expect
+         * it to pick, checked when the authorisation webhook lands.
+         */
+        $customerId = $this->customers->ensure($user, $gateway);
+
+        $intent = $gateway->createSubscription($user, $price, $startAt);
+
+        DB::transaction(function () use ($user, $plan, $price, $gateway, $intent, $current, $customerId, $continues, $startAt): void {
             /*
-             * Bin any earlier checkout row that was never paid for.
+             * Retire every earlier checkout that was never paid for — HERE and
+             * at Razorpay.
              *
-             * Without this, a user who opens checkout, backs out, and opens it
-             * again accumulates rows. They are all `pending` and therefore
-             * invisible to entitlements, but leaving them alive means a later
-             * webhook could activate a plan the user abandoned two attempts ago.
+             * Marking them expired only in this table was the half that let
+             * duplicates happen: the Razorpay subscription behind each one was
+             * still `created` and still payable through its link.
              */
-            Subscription::query()
+            $abandoned = Subscription::query()
                 ->where('user_id', $user->id)
                 ->whereNotNull('gateway_subscription_id')
+                ->where('gateway_subscription_id', '!=', $intent->gatewaySubscriptionId)
                 ->where('status', SubscriptionStatus::Pending)
                 ->whereNull('last_payment_at')
-                ->update(['status' => SubscriptionStatus::Expired]);
+                ->get();
+
+            foreach ($abandoned as $row) {
+                $this->retire($row, reason: 'replaced by a newer checkout');
+            }
 
             Subscription::updateOrCreate(
                 ['gateway' => $gateway->code(), 'gateway_subscription_id' => $intent->gatewaySubscriptionId],
@@ -100,17 +152,11 @@ final readonly class SubscriptionService
                      * PENDING, not trialing.
                      *
                      * This row represents an intention to pay, nothing more.
-                     * Written as `trialing` it became the newest non-terminal
-                     * row, which is what entitlements read — so tapping
-                     * Subscribe displayed the new plan as current and granted
-                     * its account limit before Razorpay had taken a rupee, and
-                     * a failed payment never took it back. That was the bug.
-                     *
                      * `governing()` skips pending rows, so the user's real
-                     * subscription — their trial, or the plan they are
-                     * upgrading from — keeps governing until the webhook lands.
-                     * They lose nothing by starting a checkout and gain nothing
-                     * until it is paid.
+                     * subscription — their trial, or the plan they are ending —
+                     * keeps governing until the webhook lands. They lose
+                     * nothing by starting a checkout and gain nothing until it
+                     * is paid.
                      */
                     'status' => SubscriptionStatus::Pending,
                     /*
@@ -119,6 +165,18 @@ final readonly class SubscriptionService
                      */
                     'trial_ends_at' => $current?->trial_ends_at,
                     'mandate_max_amount' => config('razorpay.mandate_max_amount'),
+                    // What we expect Razorpay to attach. Overwritten with what
+                    // it actually attached when the mandate is authorised.
+                    'gateway_customer_id' => $customerId,
+                    'next_billing_at' => $startAt,
+                    'metadata' => array_filter([
+                        // So the app can offer "finish paying" with the SAME
+                        // link instead of minting another subscription.
+                        'checkout_url' => $intent->hostedUrl,
+                        'checkout_created_at' => CarbonImmutable::now()->toIso8601String(),
+                        'continues_subscription' => $continues?->uuid,
+                        'starts_at' => $startAt?->toIso8601String(),
+                    ]),
                 ],
             );
         });
@@ -126,6 +184,144 @@ final readonly class SubscriptionService
         $this->entitlements->forget((int) $user->id);
 
         return $intent;
+    }
+
+    /**
+     * Did WE take this subscription out of service?
+     *
+     * Only rows `retire()` marked — superseded, or an abandoned checkout we
+     * replaced. A subscription that simply expired at Razorpay is not this:
+     * events for it are ordinary and apply normally.
+     */
+    private function isRetired(Subscription $subscription): bool
+    {
+        $metadata = (array) $subscription->metadata;
+
+        return $subscription->status === SubscriptionStatus::Expired
+            && isset($metadata['retired_at']);
+    }
+
+    /**
+     * An event for a subscription we retired. Never let it come back to life.
+     *
+     * Without this, `subscription.charged` for a superseded subscription ran
+     * `renew()` — which sets the status back to ACTIVE — and the customer was
+     * on two live plans again. That is the second half of the duplicate bug.
+     *
+     * Money that actually moved is still recorded: a payment row and an
+     * invoice, because the customer was charged and the books must say so. But
+     * no period is extended, the row stays expired, the gateway cancellation is
+     * queued again in case the first one failed, and the payment is flagged for
+     * a refund decision. Not refunded automatically — moving money back is a
+     * call for a person, with the customer's history in front of them.
+     */
+    private function absorbEventForRetired(Subscription $subscription, WebhookEvent $event): void
+    {
+        $chargeTypes = [WebhookEventType::SubscriptionActivated, WebhookEventType::SubscriptionRenewed, WebhookEventType::PaymentCaptured];
+
+        if (! in_array($event->type, $chargeTypes, true) || $event->gatewayPaymentId === null) {
+            return;
+        }
+
+        DB::transaction(function () use ($subscription, $event): void {
+            $this->recordPayment($subscription, $event);
+
+            Payment::query()
+                ->where('gateway_payment_id', $event->gatewayPaymentId)
+                ->get()
+                ->each(function (Payment $payment) use ($subscription): void {
+                    $metadata = (array) $payment->metadata;
+                    $metadata['refund_review'] = [
+                        'reason' => 'charged on a subscription that had already been replaced',
+                        'subscription_uuid' => (string) $subscription->uuid,
+                        'superseded_by' => data_get($subscription->metadata, 'superseded_by'),
+                        'flagged_at' => CarbonImmutable::now()->toIso8601String(),
+                    ];
+                    $payment->forceFill(['metadata' => $metadata])->save();
+                });
+
+            CancelGatewaySubscriptionJob::dispatch((int) $subscription->id, 'charged after being retired')->afterCommit();
+        });
+
+        Log::critical('Charge received on a retired subscription — customer may have been billed twice. Review for refund.', [
+            'subscription_id' => $subscription->id,
+            'gateway_subscription_id' => $subscription->gateway_subscription_id,
+            'gateway_payment_id' => $event->gatewayPaymentId,
+            'amount' => $event->amount,
+            'superseded_by' => data_get($subscription->metadata, 'superseded_by'),
+        ]);
+    }
+
+    /**
+     * Refuse a second paid subscription, or return when a continuation starts.
+     *
+     * @return CarbonImmutable|null  the continuation's start, or null for "now"
+     *
+     * @throws ConflictHttpException
+     */
+    private function guardSingleLive(?Subscription $current, ?Subscription $continues): ?CarbonImmutable
+    {
+        // A trial has no gateway subscription and no mandate: nothing to clash with.
+        if (! $current instanceof Subscription || blank($current->gateway_subscription_id)) {
+            if ($continues instanceof Subscription) {
+                throw new ConflictHttpException((string) __('billing.errors.no_running_plan'));
+            }
+
+            return null;
+        }
+
+        if ($continues instanceof Subscription) {
+            if ((int) $continues->id !== (int) $current->id || ! $current->cancel_at_period_end) {
+                throw new ConflictHttpException((string) __('billing.errors.only_ending_plan'));
+            }
+
+            $end = $current->current_period_end;
+
+            /*
+             * The new subscription's first charge is the old one's last day.
+             * Already past (or minutes away) means there is nothing left to
+             * bridge — start now instead of asking Razorpay for a date it
+             * will reject as being in the past.
+             */
+            return $end !== null && $end->gt(CarbonImmutable::now()->addMinutes(10)) ? $end : null;
+        }
+
+        throw new ConflictHttpException(match ($current->status) {
+            SubscriptionStatus::PastDue => (string) __('billing.errors.past_due'),
+            SubscriptionStatus::Paused => (string) __('billing.errors.paused'),
+            default => $current->cancel_at_period_end
+                ? (string) __('billing.errors.set_to_end')
+                : (string) __('billing.errors.already_active'),
+        });
+    }
+
+    /**
+     * Take a subscription out of service — locally AND at the gateway.
+     *
+     * The gateway half is a queued job (see `CancelGatewaySubscriptionJob` on
+     * why), dispatched after commit so a rolled-back transaction never cancels
+     * a subscription it then failed to replace.
+     */
+    private function retire(Subscription $subscription, string $reason, ?Subscription $supersededBy = null): void
+    {
+        $metadata = (array) $subscription->metadata;
+        $metadata['retired_reason'] = $reason;
+        $metadata['retired_at'] = CarbonImmutable::now()->toIso8601String();
+
+        if ($supersededBy instanceof Subscription) {
+            $metadata['superseded_by'] = (string) $supersededBy->uuid;
+        }
+
+        $subscription->forceFill([
+            'status' => SubscriptionStatus::Expired,
+            'ends_at' => $subscription->ends_at ?? CarbonImmutable::now(),
+            'next_billing_at' => null,
+            'metadata' => $metadata,
+        ])->save();
+
+        if (filled($subscription->gateway_subscription_id)) {
+            CancelGatewaySubscriptionJob::dispatch((int) $subscription->id, $reason)->afterCommit();
+        }
     }
 
     /**
@@ -155,6 +351,12 @@ final readonly class SubscriptionService
             return;
         }
 
+        if ($this->isRetired($subscription)) {
+            $this->absorbEventForRetired($subscription, $event);
+
+            return;
+        }
+
         DB::transaction(function () use ($event, $subscription): void {
             match ($event->type) {
                 WebhookEventType::SubscriptionAuthenticated => $this->recordMandate($subscription, $event),
@@ -172,6 +374,8 @@ final readonly class SubscriptionService
                 WebhookEventType::PaymentRefunded,
                 WebhookEventType::Unknown => null,
             };
+
+            $this->customers->recordAttached($subscription, $event->gatewayCustomerId);
 
             // Runs for EVERY event, not just the payment ones: `subscription.charged`
             // carries a payment entity too, and it is the only place a renewal
@@ -271,87 +475,81 @@ final readonly class SubscriptionService
     }
 
     /**
-     * Cancel — ALWAYS at the end of the current period.
+     * Cancel — the way every subscription product does it.
      *
-     * There is no immediate option, and the parameter that offered one is gone.
-     * The user paid for this month; ending their access the moment they tap
-     * Cancel takes money for a service and then withholds it. They keep
-     * everything until `current_period_end`, and nothing renews after that.
+     * ── Access is kept until the end of the period already paid for ─────────
      *
-     * The row stays `cancelled` rather than `expired` precisely so entitlements
-     * survive — `EntitlementService::canWrite` grants Cancelled write access
-     * until `current_period_end` passes.
+     * This used to set `status = cancelled` immediately. `cancelled` is a
+     * TERMINAL status, terminal rows never govern entitlements, so pressing
+     * Cancel locked a paying customer out on the spot — while the screen said
+     * "your plan ends at the end of the period". Now an active subscription
+     * stays `active` with `cancel_at_period_end`, keeps every entitlement,
+     * and Razorpay is told to stop at cycle end. Its `subscription.cancelled`
+     * webhook at that moment is what finally moves the row to `cancelled`.
      *
-     * `resume()` undoes this for as long as the period has not ended.
+     * ── A past-due subscription ends now ────────────────────────────────────
+     *
+     * There is no paid-up period to run out, and Razorpay would otherwise keep
+     * retrying the failed charge. So it is cancelled immediately, and access
+     * ends with the grace window that was already running.
      */
     public function cancel(Subscription $subscription): Subscription
     {
         $gateway = $this->gateways->driver((string) $subscription->gateway);
-        $gateway->cancelSubscription($subscription, atPeriodEnd: true);
 
-        $subscription->update([
-            'cancel_at_period_end' => true,
-            'cancelled_at' => CarbonImmutable::now(),
-            'status' => SubscriptionStatus::Cancelled,
-        ]);
+        if ($subscription->status === SubscriptionStatus::Active) {
+            $gateway->cancelSubscription($subscription, atPeriodEnd: true);
 
-        $this->entitlements->forget((int) $subscription->user_id);
+            $subscription->update([
+                'cancel_at_period_end' => true,
+                'cancelled_at' => CarbonImmutable::now(),
+                // No renewal will be attempted. Showing a "next charge" date
+                // for a plan that is ending would be a lie on the screen.
+                'next_billing_at' => null,
+            ]);
+        } else {
+            $gateway->cancelSubscription($subscription, atPeriodEnd: false);
 
-        return $subscription->refresh();
-    }
-
-    public function resume(Subscription $subscription): Subscription
-    {
-        $this->gateways->driver((string) $subscription->gateway)->resumeSubscription($subscription);
-
-        $subscription->update([
-            'status' => SubscriptionStatus::Active,
-            'cancel_at_period_end' => false,
-            'cancelled_at' => null,
-        ]);
-
-        $this->entitlements->forget((int) $subscription->user_id);
-
-        return $subscription->refresh();
-    }
-
-    /**
-     * Re-sync one subscription from the gateway.
-     *
-     * Webhooks get dropped and networks fail — assume the local state WILL
-     * drift and repair it, rather than trusting the event stream was complete.
-     */
-    public function reconcile(Subscription $subscription): bool
-    {
-        if (blank($subscription->gateway_subscription_id)) {
-            return false;
-        }
-
-        $remote = $this->gateways
-            ->driver((string) $subscription->gateway)
-            ->fetchSubscription((string) $subscription->gateway_subscription_id);
-
-        $drifted = $remote->status !== $subscription->status;
-
-        if ($drifted) {
-            Log::warning('Subscription drift repaired.', [
-                'subscription_id' => $subscription->id,
-                'local' => $subscription->status->value,
-                'gateway' => $remote->status->value,
+            $subscription->update([
+                'status' => SubscriptionStatus::Cancelled,
+                'cancel_at_period_end' => false,
+                'cancelled_at' => CarbonImmutable::now(),
+                'ends_at' => CarbonImmutable::now(),
+                'next_billing_at' => null,
             ]);
         }
 
-        $subscription->update([
-            'status' => $remote->status,
-            'current_period_start' => $remote->currentPeriodStart,
-            'current_period_end' => $remote->currentPeriodEnd,
-            'ends_at' => $remote->endedAt,
-        ]);
+        /*
+         * A continuation the customer had already set up ("keep my plan") is
+         * cancelled with it — otherwise cancelling would quietly leave a new
+         * subscription waiting to charge them on the old one's end date.
+         */
+        Subscription::query()
+            ->where('user_id', $subscription->user_id)
+            ->where('status', SubscriptionStatus::Pending)
+            ->get()
+            ->filter(fn (Subscription $row): bool => data_get($row->metadata, 'continues_subscription') === (string) $subscription->uuid)
+            ->each(fn (Subscription $row) => $this->retire($row, reason: 'the plan it continued was cancelled'));
 
         $this->entitlements->forget((int) $subscription->user_id);
 
-        return $drifted;
+        return $subscription->refresh();
     }
+
+    /*
+     * `resume()` lived here and called Razorpay's `/resume`, which only applies
+     * to PAUSED subscriptions — so for a cancellation it failed every time.
+     * Razorpay has no way to undo a scheduled cancellation; "keep my plan" is a
+     * continuation subscription now. See `CustomerBillingService::renew()`.
+     */
+
+    /*
+     * `reconcile()` lived here. It moved to `Billing\RenewalService`, which
+     * does what it did — sync status and period from the gateway — and also
+     * recovers charges this server never heard about, writes `next_billing_at`,
+     * and keeps the dunning fields coherent. One engine for the CLI, the admin
+     * panel and the scheduled sweep.
+     */
 
     /* ------------------------------------------------------------------ */
     /* State transitions                                                   */
@@ -427,16 +625,26 @@ final readonly class SubscriptionService
     private function activate(Subscription $subscription, WebhookEvent $event): void
     {
         /*
-         * Retire every OTHER non-terminal row for this user — the trial they
-         * were on, or a checkout they abandoned. Leaving one alive breaks the
-         * "at most one non-terminal subscription" invariant that entitlement
-         * resolution depends on.
+         * Retire every OTHER live row for this user — the trial they were on, a
+         * checkout they abandoned, or the plan this one continues.
+         *
+         * At Razorpay TOO. This used to be a bare `update(['status' => expired])`,
+         * which retired the row in our table and left its Razorpay subscription
+         * running — mandate intact, renewing every cycle. That is how a customer
+         * ended up with two subscriptions that both charged them. `retire()`
+         * queues the gateway cancellation; for the plan being continued, which
+         * Razorpay is already ending at cycle end, the job sees "already
+         * cancelled" and stops.
          */
-        Subscription::query()
+        $others = Subscription::query()
             ->where('user_id', $subscription->user_id)
             ->whereKeyNot($subscription->getKey())
             ->nonTerminal()
-            ->update(['status' => SubscriptionStatus::Expired]);
+            ->get();
+
+        foreach ($others as $other) {
+            $this->retire($other, reason: 'superseded by a newer subscription', supersededBy: $subscription);
+        }
 
         $subscription->update([
             'status' => SubscriptionStatus::Active,
@@ -445,7 +653,8 @@ final readonly class SubscriptionService
             'failed_payment_count' => 0,
             'grace_ends_at' => null,
             'mandate_method' => $event->method,
-            'last_payment_at' => CarbonImmutable::now(),
+            'last_payment_at' => $event->occurredAt ?? CarbonImmutable::now(),
+            'next_billing_at' => $event->nextChargeAt ?? $event->currentPeriodEnd,
         ]);
     }
 
@@ -462,13 +671,36 @@ final readonly class SubscriptionService
             return;
         }
 
+        /*
+         * Never move the period BACKWARDS.
+         *
+         * Webhooks are not delivered in order, and renewal recovery may post a
+         * charge older than one already applied. Either way, an event for an
+         * earlier cycle than the one on record must not rewind
+         * `current_period_end` — the customer would lose days they paid for.
+         * The payment itself is still recorded: `recordPayment` runs after
+         * this regardless, so the money and its invoice are not lost.
+         */
+        if ($event->currentPeriodEnd !== null
+            && $subscription->current_period_end !== null
+            && $event->currentPeriodEnd->lt($subscription->current_period_end)) {
+            return;
+        }
+
         $changes = [
             'status' => SubscriptionStatus::Active,
             'current_period_start' => $event->currentPeriodStart,
             'current_period_end' => $event->currentPeriodEnd,
             'failed_payment_count' => 0,
             'grace_ends_at' => null,
-            'last_payment_at' => CarbonImmutable::now(),
+            'last_payment_at' => $event->occurredAt ?? CarbonImmutable::now(),
+            /*
+             * Razorpay's `charge_at` when the event carries it; otherwise the
+             * period end, which is when a mandate renewal is attempted.
+             * Nothing wrote this column before, so the Upcoming Payments
+             * screen — which filters on it — was empty.
+             */
+            'next_billing_at' => $event->nextChargeAt ?? $event->currentPeriodEnd,
         ];
 
         // A downgrade scheduled for the cycle end lands HERE, on the first
@@ -506,6 +738,9 @@ final readonly class SubscriptionService
             // deadline out, or a permanently failing card never locks.
             'grace_ends_at' => $subscription->grace_ends_at
                 ?? CarbonImmutable::now()->addDays($graceDays),
+            // The next RETRY, when Razorpay says. Keeps the at-risk row on the
+            // Upcoming Payments screen with a real date instead of a stale one.
+            'next_billing_at' => $event->nextChargeAt ?? $subscription->next_billing_at,
         ]);
     }
 
@@ -513,7 +748,10 @@ final readonly class SubscriptionService
     {
         $subscription->update([
             'status' => SubscriptionStatus::Cancelled,
-            'cancelled_at' => CarbonImmutable::now(),
+            // Keep the date the customer asked; this webhook is when it took effect.
+            'cancelled_at' => $subscription->cancelled_at ?? CarbonImmutable::now(),
+            'ends_at' => CarbonImmutable::now(),
+            'next_billing_at' => null,
         ]);
     }
 
@@ -570,7 +808,14 @@ final readonly class SubscriptionService
                 'method' => $event->method,
                 'failure_code' => $event->failureCode,
                 'failure_message' => $event->failureMessage,
-                'paid_at' => $status === PaymentStatus::Captured ? CarbonImmutable::now() : null,
+                /*
+                 * The moment the money moved, not the moment we heard. Equal
+                 * on a live webhook; days apart on a recovered renewal — and
+                 * this date is printed on the invoice.
+                 */
+                'paid_at' => $status === PaymentStatus::Captured
+                    ? ($event->occurredAt ?? CarbonImmutable::now())
+                    : null,
             ],
         );
 
@@ -580,7 +825,7 @@ final readonly class SubscriptionService
              * surrounding transaction has not written yet. IssueInvoiceJob is
              * itself idempotent on payment_id, so a duplicate dispatch from a
              * replayed webhook returns the existing invoice rather than burning
-             * a second number out of the tax series.
+             * a second number out of the invoice series.
              */
             IssueInvoiceJob::dispatch((int) $payment->id)->afterCommit();
         }

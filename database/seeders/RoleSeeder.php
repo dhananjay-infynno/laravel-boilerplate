@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Database\Seeders;
 
+use App\Enums\Permission as PermissionEnum;
 use Illuminate\Database\Seeder;
 use Spatie\Permission\Models\Role;
 
@@ -19,7 +20,15 @@ class RoleSeeder extends Seeder
 {
     private const GUARD = 'api';
 
-    public const SUPER_ADMIN = 'super-admin';
+    /**
+     * Defined on the enum, not here.
+     *
+     * The application resolves this role in code — `AppServiceProvider` grants
+     * it every permission through a `Gate::before` — so the name is part of the
+     * access vocabulary, not seed data. Two literals would be two chances for a
+     * rename to silently remove everybody's access.
+     */
+    public const SUPER_ADMIN = PermissionEnum::SUPER_ADMIN_ROLE;
 
     public const ADMIN = 'admin';
 

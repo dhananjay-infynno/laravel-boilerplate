@@ -9,7 +9,7 @@ use App\Exceptions\Domain\DomainException;
 
 /**
  * The boilerplate's original catch-all exception, kept so the legacy services
- * (AuthService, LanguageService) keep working unchanged.
+ * (AuthService) keep working unchanged.
  *
  * Now extends DomainException so it renders through the same envelope as
  * everything else — otherwise the old services would emit a completely

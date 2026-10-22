@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Enums\AccountStatus;
+use App\Enums\AppSetting;
 use App\Enums\EntryDirection;
 use App\Enums\EntryStatus;
 use App\Enums\EntryType;
@@ -172,6 +173,32 @@ final readonly class ExternalTransferService
         ?string $remarks = null,
         ?string $idempotencyKey = null,
     ): Entry {
+        /*
+         * The GLOBAL kill switch, checked before anything else.
+         *
+         * Money moving between users is the feature most likely to need
+         * stopping in a hurry — abuse, a bug in balance handling, a gateway
+         * incident — and the slowest to stop if it needs a release. An admin
+         * with `settings.update` can turn it off in a click.
+         *
+         * First, deliberately: there is no point validating an account or
+         * locking a row for a transfer that cannot proceed. Accepting and
+         * pending transfers are untouched, so nobody's money is stranded
+         * mid-flight by the switch.
+         */
+        if (! AppSetting::enabled(AppSetting::ExternalTransfersEnabled)) {
+            /*
+             * The same exception the per-account cases throw, with no argument
+             * — it takes none by design. Its whole point is that every
+             * transfer-lookup failure is indistinguishable, so somebody cannot
+             * walk the account-number space by comparing responses. A distinct
+             * "the feature is off" message here would be safe on its own, but
+             * it would also be the one response that differs, and the client
+             * already handles this error code.
+             */
+            throw new ExternalTransfersDisabledException;
+        }
+
         $amount = Money::normalise($amount);
 
         /** @var Account|null $from */

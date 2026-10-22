@@ -33,13 +33,14 @@ enum SubscriptionStatus: string
     public function label(): string
     {
         return match ($this) {
-            self::Pending => 'Awaiting payment',
-            self::Trialing => 'Trialing',
-            self::Active => 'Active',
-            self::PastDue => 'Past due',
-            self::Paused => 'Paused',
-            self::Cancelled => 'Cancelled',
-            self::Expired => 'Expired',
+            // In the request's language — shown to customers on the billing screens.
+            self::Pending => (string) __('billing.status.pending'),
+            self::Trialing => (string) __('billing.status.trialing'),
+            self::Active => (string) __('billing.status.active'),
+            self::PastDue => (string) __('billing.status.past_due'),
+            self::Paused => (string) __('billing.status.paused'),
+            self::Cancelled => (string) __('billing.status.cancelled'),
+            self::Expired => (string) __('billing.status.expired'),
         };
     }
 

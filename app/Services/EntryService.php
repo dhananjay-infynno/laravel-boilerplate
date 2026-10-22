@@ -17,6 +17,7 @@ use App\Jobs\Entry\RecalculateAccountBalancesJob;
 use App\Jobs\Entry\RefreshDailySummaryJob;
 use App\Models\Account;
 use App\Models\Entry;
+use App\Models\Party;
 use App\Models\EntryBalance;
 use App\Support\Money;
 use Illuminate\Contracts\Pagination\CursorPaginator;
@@ -55,6 +56,7 @@ final readonly class EntryService
 {
     public function __construct(
         private UserSequenceService $sequences,
+        private PartyService $parties,
     ) {}
 
     /**
@@ -74,7 +76,11 @@ final readonly class EntryService
         $filters ??= new EntryFilters;
 
         return $this->filtered($userId, $filters)
-            ->with(['fromAccount:id,uuid,name,account_number', 'toAccount:id,uuid,name,account_number'])
+            ->with([
+                'fromAccount:id,uuid,name,account_number',
+                'toAccount:id,uuid,name,account_number',
+                'party:id,uuid,name',
+            ])
             /*
              * Ordered by entry_date DESC then id DESC.
              *
@@ -196,6 +202,19 @@ final readonly class EntryService
             }
         }
 
+        if ($filters->partyUuid !== null) {
+            // Scoped to the caller, like the account — see above.
+            $partyId = Party::query()
+                ->withTrashed()
+                ->where('user_id', $userId)
+                ->where('uuid', $filters->partyUuid)
+                ->value('id');
+
+            $partyId === null
+                ? $query->whereRaw('1 = 0')
+                : $query->where('party_id', $partyId);
+        }
+
         if ($filters->direction !== null) {
             /*
              * Direction lives on `entry_balances`, not on `entries` — one entry
@@ -284,6 +303,15 @@ final readonly class EntryService
                 $balances[] = $this->applyLeg($account, $entry, $direction, $amount, $data);
             }
 
+            /*
+             * The party's side of the same payment, in the same transaction —
+             * so the cash box and "who owes me" can never disagree about it.
+             * After the account locks: accounts first, then the party, always.
+             */
+            if ($data->partyId !== null) {
+                $this->parties->recordForEntry($entry, $data->partyId);
+            }
+
             return ['entry' => $entry, 'balances' => $balances];
         });
 
@@ -351,6 +379,11 @@ final readonly class EntryService
 
                 // Flag, never delete — entry_balances is the audit trail.
                 $balance->update(['is_reversed' => true]);
+            }
+
+            // And the party's mirror of it, if the entry named one.
+            if ($entry->party_id !== null) {
+                $this->parties->reverseForEntry($entry);
             }
 
             $entry->delete();

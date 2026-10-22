@@ -45,6 +45,7 @@ return [
     'insufficient_balance' => 'This account does not have enough balance for that.',
     'account_inactive' => 'That account is inactive and cannot be used for entries.',
     'account_has_balance' => 'This account still holds a balance. Move it out before deleting.',
+    'party_has_balance' => 'This party still has money outstanding. Settle it, or set the opening balance to zero, before deleting.',
     'cannot_delete_main_account' => 'Your main account cannot be deleted. Make another account the main one first.',
     'account_recalculating' => 'This account is being recalculated. Please try again in a moment.',
     'entry_immutable' => 'The :field of a recorded entry cannot be changed. Delete it and add a new one.',

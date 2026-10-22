@@ -50,7 +50,7 @@ final class PaymentFailedNotice extends Notification implements ShouldQueue
             $message->line((string) __('billing.dunning.reason', ['reason' => $this->reason]));
         }
 
-        return $message->action((string) __('billing.dunning.action'), url('/billing'));
+        return $message->action((string) __('billing.dunning.action'), rtrim((string) config('app.web_url'), '/').'/billing');
     }
 
     /**

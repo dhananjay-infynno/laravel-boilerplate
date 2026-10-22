@@ -15,6 +15,75 @@ return [
     'resumed' => 'Your subscription has been resumed.',
     'invoice_not_found' => 'Invoice not found.',
 
+    /* Renew / checkout refusals — shown to the customer as the error message. */
+    /* The billing screen's one sentence (CustomerBillingService::state). */
+    'state' => [
+        'paused' => 'Your subscription is paused.',
+        'ended_on' => 'Your :plan plan ended on :date. Renew to keep adding entries — your data is safe.',
+        'ended' => 'Your :plan plan has ended. Renew to keep adding entries — your data is safe.',
+        'choose' => 'Choose a plan to start adding entries.',
+        'syncing' => 'Your renewal is due — confirming the payment with Razorpay.',
+        'renews_on' => 'Renews automatically on :date.',
+        'renews_on_amount' => 'Renews automatically on :date for :amount.',
+        'renews_on_method' => 'Renews automatically on :date via :method.',
+        'renews_on_amount_method' => 'Renews automatically on :date for :amount via :method.',
+        'active' => 'Your plan is active and renews automatically.',
+        'continues_on' => 'Your plan continues — the next charge is on :date.',
+        'continues' => 'Your plan continues without a break.',
+        'finish_autopay' => 'Finish setting up AutoPay to keep your plan after :date. Nothing is charged until then.',
+        'finish_autopay_nodate' => 'Finish setting up AutoPay to keep your plan after it ends. Nothing is charged until then.',
+        'ends_on' => 'Your plan ends on :date. Keep it to continue without a break — you won\'t be charged before then.',
+        'ending' => 'Your plan is set to end. Keep it to continue without a break.',
+        'past_due' => 'Your renewal payment did not go through. Pay now to keep your plan.',
+        'past_due_amount' => 'Your renewal payment of :amount did not go through. Pay now to keep your plan.',
+        'past_due_grace' => 'Your renewal payment did not go through. Pay now to keep your plan — you have full access until :date.',
+        'past_due_amount_grace' => 'Your renewal payment of :amount did not go through. Pay now to keep your plan — you have full access until :date.',
+        'trial_on' => 'Free trial — ends on :date. Subscribe any time; nothing is charged twice.',
+        'trial_ended' => 'Your free trial has ended. Subscribe to keep adding entries — your data is safe.',
+        'complete' => 'You started subscribing to :plan. Finish the payment to activate it.',
+        'a_plan' => 'a plan',
+    ],
+
+    'method' => [
+        'upi_autopay' => 'UPI AutoPay',
+        'card' => 'card',
+        'bank_mandate' => 'bank mandate',
+    ],
+
+    'status' => [
+        'pending' => 'Awaiting payment',
+        'trialing' => 'Trialing',
+        'active' => 'Active',
+        'past_due' => 'Past due',
+        'paused' => 'Paused',
+        'cancelled' => 'Cancelled',
+        'expired' => 'Expired',
+    ],
+
+    'payment_status' => [
+        'created' => 'Created',
+        'authorized' => 'Authorized',
+        'captured' => 'Paid',
+        'failed' => 'Failed',
+        'refunded' => 'Refunded',
+        'partially_refunded' => 'Partially refunded',
+    ],
+
+    'errors' => [
+        'choose_plan' => 'Choose a plan to renew.',
+        'renews_automatically' => 'Your plan renews automatically on :date — there is nothing to pay now.',
+        'nothing_to_renew' => 'There is nothing to renew right now.',
+        'just_paid' => 'That payment has just gone through — your plan is active again.',
+        'no_link_yet' => 'Razorpay has not issued a payment link for this renewal yet. Try again in a few minutes.',
+        'no_plan_to_continue' => 'There is no plan to continue.',
+        'no_running_plan' => 'There is no running plan to continue.',
+        'only_ending_plan' => 'Only a plan that is set to end can be continued.',
+        'past_due' => 'Your last payment did not go through. Pay that invoice to continue — a new subscription would charge you twice.',
+        'paused' => 'Your subscription is paused. Contact support to resume it.',
+        'set_to_end' => 'Your plan is set to end. Use "Keep my plan" to continue it without a gap.',
+        'already_active' => 'You already have an active plan, and it renews automatically. Change plan instead of subscribing again.',
+    ],
+
     /*
      * Dunning emails.
      *
@@ -47,8 +116,11 @@ return [
 
     'receipt' => [
         'subject' => 'Your FinTrack receipt :number',
-        'line' => 'Thank you. Your payment has been received and your invoice is attached.',
-        'action' => 'View invoices',
+        'line' => 'Thank you. Your payment has been received.',
+        'invoice_number' => 'Invoice: :number',
+        'amount' => 'Amount paid: :amount',
+        'action' => 'View invoice',
+        'link_expiry' => 'This link works for :days days. Your invoices are always available in the app under Payments & invoices.',
     ],
 
     'trial' => [

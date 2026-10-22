@@ -16,12 +16,12 @@ enum PaymentStatus: string
     public function label(): string
     {
         return match ($this) {
-            self::Created => 'Created',
-            self::Authorized => 'Authorized',
-            self::Captured => 'Captured',
-            self::Failed => 'Failed',
-            self::Refunded => 'Refunded',
-            self::PartiallyRefunded => 'Partially refunded',
+            self::Created => (string) __('billing.payment_status.created'),
+            self::Authorized => (string) __('billing.payment_status.authorized'),
+            self::Captured => (string) __('billing.payment_status.captured'),
+            self::Failed => (string) __('billing.payment_status.failed'),
+            self::Refunded => (string) __('billing.payment_status.refunded'),
+            self::PartiallyRefunded => (string) __('billing.payment_status.partially_refunded'),
         };
     }
 

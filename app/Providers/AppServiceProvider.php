@@ -2,13 +2,16 @@
 
 namespace App\Providers;
 
+use App\Enums\Permission as PermissionEnum;
 use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Auth\Access\Authorizable;
 use Illuminate\Support\Str;
 use Dedoc\Scramble\Scramble;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Laravel\Passport\Passport;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Notification;
@@ -44,6 +47,7 @@ class AppServiceProvider extends ServiceProvider
 
         $this->configureDefaults();
         $this->configureRateLimiting();
+        $this->configureSuperAdmin();
 
         /*
          * The `fcm` notification channel.
@@ -144,10 +148,80 @@ class AppServiceProvider extends ServiceProvider
     }
 
     /**
+     * `super-admin` holds every permission, always.
+     *
+     * ── Why this is code and not rows ───────────────────────────────────────
+     *
+     * The seeder re-syncs `super-admin` to the full enum on every run, which is
+     * correct and is not enough: between adding a case to `App\Enums\Permission`
+     * and somebody remembering to run the seeder, the new permission is held by
+     * NOBODY. And a permission nobody holds cannot be granted — `RoleService`
+     * refuses to hand out what the actor does not have, by design — so the
+     * system is stuck until someone edits the database by hand. That is exactly
+     * what happened with `ledger.view`.
+     *
+     * A `Gate::before` removes the window entirely. Add a case, save the file,
+     * and the super-admin has it.
+     *
+     * ── Scoped to this enum, deliberately ───────────────────────────────────
+     *
+     * The tempting version is `return $user->hasRole(...) ? true : null` with no
+     * condition, and it is wrong. `Gate::before` fires for EVERY ability, which
+     * includes the model policies guarding customer data — so the blanket form
+     * would quietly let a super-admin pass an `EntryPolicy` check on somebody
+     * else's entry. "Can administer the application" and "may read this
+     * customer's cashbook" are different questions, and `ledger.view` exists
+     * precisely because the second one is answered separately and audited.
+     *
+     * `tryFrom` returning null for anything that is not a staff permission also
+     * keeps this off the hot path: policy checks short-circuit on an in-memory
+     * enum lookup and never reach `hasRole`.
+     */
+    protected function configureSuperAdmin(): void
+    {
+        Gate::before(function (Authorizable $user, string $ability): ?bool {
+            if (PermissionEnum::tryFrom($ability) === null) {
+                // Not one of ours — a policy ability. Let it decide.
+                return null;
+            }
+
+            /*
+             * `null`, never `false`, when the role is absent.
+             *
+             * `false` from a `before` callback is a veto that stops Spatie's own
+             * check from ever running, which would deny every permission to
+             * everybody who is not a super-admin — the whole panel, dark.
+             */
+            return method_exists($user, 'hasRole')
+                && $user->hasRole(PermissionEnum::SUPER_ADMIN_ROLE)
+                    ? true
+                    : null;
+        });
+    }
+
+    /**
      * Configure the rate limiters for the application.
      */
     protected function configureRateLimiting(): void
     {
+        /*
+         * Push-token registration: 6 writes a minute per account.
+         *
+         * A healthy client sends its token once per launch and once per
+         * rotation — single digits a DAY. The general `api` limit (60/min)
+         * allowed a looping client to send one every second, each costing a
+         * Passport token check and a DB write, and a phone stuck in that loop
+         * exhausted the PHP workers and took the API down. Six a minute is
+         * generous for every real case and turns the next loop into cheap 429s.
+         *
+         * Keyed on the user, not the IP: behind ngrok (and most proxies) every
+         * client arrives from the same address, so an IP key would let one
+         * broken phone lock everybody else out of registering.
+         */
+        RateLimiter::for('push-tokens', function (Request $request) {
+            return Limit::perMinute(6)->by('push-tokens:'.($request->user()?->id ?: $request->ip()));
+        });
+
         RateLimiter::for('api', function (Request $request) {
             return Limit::perMinute(60)
                 ->by($request->user()?->id ?: $request->ip())

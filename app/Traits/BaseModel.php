@@ -65,8 +65,10 @@ trait BaseModel
     {
         $relationship = $this->relationship ?? [];
 
-        // Always add 'media' relationship if not present
-        if (! array_key_exists('media', $relationship)) {
+        // 'media' only for models that actually have the relationship (they
+        // `use Mediable`). Adding it to every model made `?include=media` — and
+        // `?media=` — throw on every FinTrack model, none of which have media.
+        if (! array_key_exists('media', $relationship) && $this->supportsMedia()) {
             $relationship['media'] = [
                 'model' => Media::class,
             ];
@@ -154,6 +156,10 @@ trait BaseModel
      */
     protected function addMediaToIncludes(): void
     {
+        if (! $this->supportsMedia()) {
+            return;
+        }
+
         $request = request();
         $includes = explode(',', $request->query('include', ''));
 
@@ -161,6 +167,11 @@ trait BaseModel
             $includes[] = 'media';
             $request->merge(['include' => implode(',', $includes)]);
         }
+    }
+
+    private function supportsMedia(): bool
+    {
+        return method_exists($this, 'media');
     }
 
     private function getQueryable()

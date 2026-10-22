@@ -12,11 +12,7 @@ enum PartyType: string
 
     public function label(): string
     {
-        return match ($this) {
-            self::Customer => 'Customer',
-            self::Supplier => 'Supplier',
-            self::Other => 'Other',
-        };
+        return (string) __('party.type.'.$this->value);
     }
 
     /** @return array<int, string> */

@@ -44,7 +44,7 @@ final class TrialEndingSoon extends Notification implements ShouldQueue
             // Reassurance is the point: the fear is losing the books, not
             // losing the feature.
             ->line((string) __('billing.trial.reassurance'))
-            ->action((string) __('billing.trial.action'), url('/billing'));
+            ->action((string) __('billing.trial.action'), rtrim((string) config('app.web_url'), '/').'/billing');
     }
 
     /**

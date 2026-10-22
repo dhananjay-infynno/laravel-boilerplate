@@ -15,8 +15,8 @@ use Illuminate\Database\Seeder;
  * through the admin panel or `plans:sync-gateway`. Hardcoding a live gateway id
  * in a seeder is how staging ends up charging real cards.
  *
- * Prices are INR and GST-INCLUSIVE (see §7): a consumer product advertising
- * Rs 99 and charging Rs 116.82 loses conversions and generates refunds.
+ * Prices are INR and FINAL: Rs 99 is exactly what leaves the customer's
+ * account. The business is not GST-registered, so nothing is added on top.
  */
 class PlanSeeder extends Seeder
 {

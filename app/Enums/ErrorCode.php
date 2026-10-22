@@ -28,6 +28,15 @@ enum ErrorCode: string
     case EmailNotRegistered = 'EMAIL_NOT_REGISTERED';
     case PasswordResetFailed = 'PASSWORD_RESET_FAILED';
 
+    /**
+     * Signups are closed from the admin panel.
+     *
+     * Its own code rather than a generic 403: the client should say "we are
+     * not taking new accounts right now", which is a different sentence from
+     * "you are not allowed to do that" and needs no support ticket.
+     */
+    case RegistrationClosed = 'REGISTRATION_CLOSED';
+
     /* Entitlements — all 402, all drive the paywall */
     case SubscriptionRequired = 'SUBSCRIPTION_REQUIRED';
     case AccountLimitReached = 'ACCOUNT_LIMIT_REACHED';
@@ -43,6 +52,7 @@ enum ErrorCode: string
     case EntryImmutable = 'ENTRY_IMMUTABLE';
     case TransferNotPending = 'TRANSFER_NOT_PENDING';
     case ExternalTransfersDisabled = 'EXTERNAL_TRANSFERS_DISABLED';
+    case PartyHasBalance = 'PARTY_HAS_BALANCE';
 
     /* Export and flush */
     case ExportNotReady = 'EXPORT_NOT_READY';
@@ -83,6 +93,7 @@ enum ErrorCode: string
             self::CannotDeleteMainAccount,
             self::EntryImmutable,
             self::ExternalTransfersDisabled,
+            self::PartyHasBalance,
             self::ExportNotReady,
             self::FlushNotAllowed => 422,
 
@@ -93,6 +104,10 @@ enum ErrorCode: string
             self::EmailNotVerified,
             self::AccountSuspended,
             self::UserInactive,
+            // 403, not 503: the service is fine, it is this ACTION that is
+            // closed. A 503 tells a client to retry shortly, which is the one
+            // thing a signup attempt should not do.
+            self::RegistrationClosed,
             self::Forbidden => 403,
 
             self::NotFound => 404,

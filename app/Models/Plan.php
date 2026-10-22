@@ -67,7 +67,26 @@ class Plan extends Model
     /** Plans a customer may actually choose — excludes the trial pseudo-plan. */
     public function scopeSelectable(Builder $query): Builder
     {
-        return $query->where('is_active', true)->where('is_visible', true);
+        return $query->where('is_active', true)
+            ->where('is_visible', true)
+            // `dev_` plans (₹1 test plans) never appear in production, whatever
+            // the database says. See `isDevOnly()`.
+            ->when(app()->isProduction(), fn (Builder $q) => $q->where('code', 'not like', self::DEV_PREFIX.'%'));
+    }
+
+    /** Code prefix for development-only plans — `dev_weekly`. */
+    public const DEV_PREFIX = 'dev_';
+
+    /**
+     * A plan that exists only to test billing — priced at ₹1 with real limits.
+     *
+     * Hidden from the plan list AND refused at checkout in production, so a
+     * row left in a production database by mistake still cannot sell a Pro
+     * plan for a rupee.
+     */
+    public function isDevOnly(): bool
+    {
+        return str_starts_with((string) $this->code, self::DEV_PREFIX);
     }
 
     public function feature(string $key, mixed $default = null): mixed
