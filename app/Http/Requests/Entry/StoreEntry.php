@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Requests\Entry;
 
 use App\DataObjects\CreateEntryData;
+use App\Enums\CategoryType;
 use App\Enums\EntryType;
 use App\Models\Account;
 use App\Models\Category;
@@ -83,7 +84,7 @@ final class StoreEntry extends FormRequest
                 ]));
             }
 
-            $this->resolveCategory($validator);
+            $this->resolveCategory($validator, $type);
             $this->resolveParty($validator);
             $this->checkPartyFits($validator, $type, $from ?? $to);
         });
@@ -124,7 +125,12 @@ final class StoreEntry extends FormRequest
         return $this->resolved[$key] = $id !== null ? (int) $id : null;
     }
 
-    private function resolveCategory(Validator $validator): void
+    /**
+     * Resolve the category and check it fits: an income category on money
+     * out (or the reverse) would put the entry in the wrong line of the
+     * category report. `both` fits anything.
+     */
+    private function resolveCategory(Validator $validator, EntryType $type): void
     {
         $uuid = $this->input('category_uuid');
 
@@ -135,16 +141,29 @@ final class StoreEntry extends FormRequest
         }
 
         // System categories (user_id null) are available to everyone.
-        $id = Category::query()
+        $category = Category::query()
             ->availableTo((int) $this->user()->id)
             ->where('uuid', $uuid)
-            ->value('id');
+            ->first(['id', 'type']);
 
-        if ($id === null) {
+        if ($category === null) {
             $validator->errors()->add('category_uuid', (string) __('validation.exists', ['attribute' => 'category']));
+            $this->resolved['category_uuid'] = null;
+
+            return;
         }
 
-        $this->resolved['category_uuid'] = $id !== null ? (int) $id : null;
+        $wrongSide = match ($type) {
+            EntryType::CreditEntry => $category->type === CategoryType::Debit,
+            EntryType::DebitEntry, EntryType::ExternalTransfer => $category->type === CategoryType::Credit,
+            EntryType::AccountToAccount => false,
+        };
+
+        if ($wrongSide) {
+            $validator->errors()->add('category_uuid', (string) __('category.wrong_type'));
+        }
+
+        $this->resolved['category_uuid'] = (int) $category->id;
     }
 
     /**

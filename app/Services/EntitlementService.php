@@ -93,6 +93,7 @@ final class EntitlementService
             trialEndsAt: $this->moment($subscription->trial_ends_at),
             currentPeriodEnd: $this->moment($subscription->current_period_end),
             graceEndsAt: $this->moment($subscription->grace_ends_at),
+            canAttach: $canWrite && (bool) $subscription->plan->feature('attachments', false),
         );
     }
 

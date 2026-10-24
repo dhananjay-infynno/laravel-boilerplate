@@ -16,6 +16,7 @@ use App\Exceptions\Domain\InsufficientBalanceException;
 use App\Jobs\Entry\RecalculateAccountBalancesJob;
 use App\Jobs\Entry\RefreshDailySummaryJob;
 use App\Models\Account;
+use App\Models\Category;
 use App\Models\Entry;
 use App\Models\Party;
 use App\Models\EntryBalance;
@@ -80,6 +81,8 @@ final readonly class EntryService
                 'fromAccount:id,uuid,name,account_number',
                 'toAccount:id,uuid,name,account_number',
                 'party:id,uuid,name',
+                // withTrashed: a deleted category still names what old entries were for.
+                'category' => fn ($q) => $q->withTrashed()->select('id', 'uuid', 'user_id', 'name', 'is_system', 'color'),
             ])
             /*
              * Ordered by entry_date DESC then id DESC.
@@ -213,6 +216,23 @@ final readonly class EntryService
             $partyId === null
                 ? $query->whereRaw('1 = 0')
                 : $query->where('party_id', $partyId);
+        }
+
+        if ($filters->categoryUuid !== null) {
+            if ($filters->categoryUuid === 'none') {
+                $query->whereNull('category_id');
+            } else {
+                // Built-in or the caller's own — anyone else's resolves to nothing.
+                $categoryId = Category::query()
+                    ->withTrashed()
+                    ->availableTo($userId)
+                    ->where('uuid', $filters->categoryUuid)
+                    ->value('id');
+
+                $categoryId === null
+                    ? $query->whereRaw('1 = 0')
+                    : $query->where('category_id', $categoryId);
+            }
         }
 
         if ($filters->direction !== null) {

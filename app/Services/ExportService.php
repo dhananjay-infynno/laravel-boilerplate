@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\DataObjects\EntryFilters;
 use App\Enums\ExportStatus;
+use App\Http\Resources\Category\Resource as CategoryResource;
 use App\Models\Export;
 use App\Models\User;
 use App\Support\Money;
@@ -260,7 +261,14 @@ final readonly class ExportService
 
         $query = $this->entries
             ->exportQuery((int) $export->user_id, $filters)
-            ->with(['fromAccount:id,name,account_number', 'toAccount:id,name,account_number', 'balances']);
+            ->with([
+                'fromAccount:id,name,account_number',
+                'toAccount:id,name,account_number',
+                'balances',
+                // withTrashed: a deleted party or category still names old rows.
+                'party' => fn ($q) => $q->withTrashed()->select('id', 'name'),
+                'category' => fn ($q) => $q->withTrashed()->select('id', 'name', 'is_system'),
+            ]);
 
         $cursor = null;
 
@@ -283,6 +291,10 @@ final readonly class ExportService
                     (string) ($leg->closing_balance ?? ''),
                     (string) ($entry->reference_no ?? ''),
                     (string) ($entry->status?->value ?? ''),
+                    // Appended, not inserted: the money columns stay at 6–8,
+                    // which is what writeSpreadsheet() formats as numbers.
+                    (string) ($entry->party->name ?? ''),
+                    $entry->category !== null ? CategoryResource::displayName($entry->category) : '',
                 ];
             }
 
@@ -296,6 +308,7 @@ final readonly class ExportService
         return [
             'Sr No', 'Date', 'Type', 'From Account', 'To Account', 'Remarks',
             'Amount', 'Opening Balance', 'Closing Balance', 'Reference', 'Status',
+            'Party', 'Category',
         ];
     }
 

@@ -37,6 +37,8 @@ final readonly class EntryFilters
         public int $perPage = 25,
         /** Entries linked to one party — its cash side. */
         public ?string $partyUuid = null,
+        /** Entries tagged with one category; `none` means untagged. */
+        public ?string $categoryUuid = null,
     ) {}
 
     public static function fromRequest(Request $request): self
@@ -57,6 +59,7 @@ final readonly class EntryFilters
             // serialise a hundred thousand rows into memory.
             perPage: min(100, max(1, (int) ($request->input('limit') ?? 25))),
             partyUuid: self::clean($filter['party_uuid'] ?? $request->input('party_uuid')),
+            categoryUuid: self::clean($filter['category_uuid'] ?? $request->input('category_uuid')),
         );
     }
 
@@ -69,7 +72,8 @@ final readonly class EntryFilters
             || $this->dateFrom !== null
             || $this->dateTo !== null
             || $this->search !== null
-            || $this->partyUuid !== null;
+            || $this->partyUuid !== null
+            || $this->categoryUuid !== null;
     }
 
     private static function clean(mixed $value): ?string

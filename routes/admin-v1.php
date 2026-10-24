@@ -91,6 +91,7 @@ Route::group(['middleware' => ['auth:api', 'admin', 'notification-read']], funct
     Route::controller(AdminLedgerController::class)->group(function (): void {
         Route::get('users/{uuid}/accounts', 'accounts')->middleware('permission:ledger.view');
         Route::get('users/{uuid}/entries', 'entries')->middleware('permission:ledger.view');
+        Route::get('users/{uuid}/parties', 'parties')->middleware('permission:ledger.view');
         Route::get('transactions', 'allEntries')->middleware('permission:ledger.view');
     });
 

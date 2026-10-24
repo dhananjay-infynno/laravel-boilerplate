@@ -62,7 +62,9 @@ final class UpdateUser extends FormRequest
                 Rule::unique('users', 'email')->ignore($this->route('uuid'), 'uuid'),
             ],
 
-            'mobile_no' => ['sometimes', 'nullable', 'string', 'max:20'],
+            // `users.phone` — the one phone column. `mobile_no` from an older
+            // admin build is folded into it in prepareForValidation().
+            'phone' => ['sometimes', 'nullable', 'string', 'max:20'],
             'country_code' => ['sometimes', 'nullable', 'string', 'max:8'],
 
             // Display settings. Same bounds the customer's own endpoint uses —
@@ -82,6 +84,10 @@ final class UpdateUser extends FormRequest
 
     protected function prepareForValidation(): void
     {
+        if (! $this->has('phone') && $this->has('mobile_no')) {
+            $this->merge(['phone' => $this->input('mobile_no')]);
+        }
+
         if ($this->has('currency_code')) {
             $this->merge(['currency_code' => strtoupper((string) $this->input('currency_code'))]);
         }

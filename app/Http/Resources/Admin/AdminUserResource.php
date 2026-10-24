@@ -41,7 +41,10 @@ final class AdminUserResource extends JsonResource
             'uuid' => $user->uuid,
             'name' => $user->name,
             'email' => $user->email,
-            'mobile_no' => $user->mobile_no,
+            'phone' => $user->phone,
+            // Deprecated alias of `phone`, for an admin build that predates the
+            // single phone column. Remove once no such build is deployed.
+            'mobile_no' => $user->phone,
             'status' => $user->status?->value,
             'is_suspended' => (bool) $user->is_suspended,
             'suspended_reason' => $user->suspended_reason,

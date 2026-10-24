@@ -6,6 +6,7 @@ namespace App\Services\Admin;
 
 use App\Models\Account;
 use App\Models\Entry;
+use App\Models\Party;
 use App\Models\User;
 use Illuminate\Contracts\Pagination\CursorPaginator;
 use Illuminate\Database\Eloquent\Builder;
@@ -147,6 +148,32 @@ final readonly class AdminLedgerService
             ->orderByDesc('entry_date')
             ->orderByDesc('id')
             ->cursorPaginate(min((int) ($filters['per_page'] ?? 25), 100));
+    }
+
+    /**
+     * One customer's parties — who owes them and whom they owe. Read-only, for
+     * support: "the app says Ramesh owes me 500, why?" starts here.
+     *
+     * @param  array<string, mixed>  $filters
+     * @return CursorPaginator<int, Party>
+     */
+    public function parties(User $actor, User $user, array $filters): CursorPaginator
+    {
+        $this->recordOpen($actor, $user, 'parties', $filters);
+
+        $search = trim((string) ($filters['search'] ?? ''));
+
+        return Party::query()
+            ->where('user_id', $user->id)
+            ->when($search !== '', function (Builder $query) use ($search): void {
+                $like = '%'.addcslashes($search, '\\%_').'%';
+                $query->where(function (Builder $inner) use ($like): void {
+                    $inner->where('name', 'like', $like)->orWhere('phone', 'like', $like);
+                });
+            })
+            ->orderBy('name')
+            ->orderBy('id')
+            ->cursorPaginate(min((int) ($filters['per_page'] ?? 25), 50));
     }
 
     /**

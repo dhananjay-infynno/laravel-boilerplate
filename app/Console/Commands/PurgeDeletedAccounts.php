@@ -71,6 +71,7 @@ final class PurgeDeletedAccounts extends Command
         'daily_account_summaries',
         // Before `entries` (they reference entries) and before `parties`.
         'party_transactions',
+        'entry_attachments',
         'entries',
         // Names and phone numbers of the customer's own customers — third
         // parties' personal data, so it goes with the account.
@@ -152,6 +153,9 @@ final class PurgeDeletedAccounts extends Command
 
     private function purge(User $user): void
     {
+        // Receipt files live on disk, not in the tables below.
+        app(\App\Services\AttachmentService::class)->deleteAllFilesFor($user);
+
         DB::transaction(function () use ($user): void {
             foreach (self::PURGE_TABLES as $table) {
                 // Guarded: this list spans features that may not exist in every

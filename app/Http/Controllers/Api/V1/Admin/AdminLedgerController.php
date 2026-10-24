@@ -7,8 +7,10 @@ namespace App\Http\Controllers\Api\V1\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Account;
 use App\Models\Entry;
+use App\Models\Party;
 use App\Models\User;
 use App\Services\Admin\AdminLedgerService;
+use App\Services\PartyService;
 use App\Traits\ApiResponser;
 use Dedoc\Scramble\Attributes\Group;
 use Dedoc\Scramble\Attributes\QueryParameter;
@@ -44,6 +46,7 @@ final class AdminLedgerController extends Controller
 
     public function __construct(
         private readonly AdminLedgerService $ledger,
+        private readonly PartyService $parties,
     ) {}
 
     /**
@@ -85,6 +88,39 @@ final class AdminLedgerController extends Controller
 
         return $this->success($rows, null, 200, [
             'next_cursor' => $page->nextCursor()?->encode(),
+        ]);
+    }
+
+    /**
+     * One customer's parties with their balances, plus the customer's
+     * "you will get / you will give" totals in `meta` — the same figures the
+     * app shows them.
+     */
+    #[QueryParameter('search', description: 'Name or phone.')]
+    public function parties(string $uuid, Request $request): JsonResponse
+    {
+        $user = User::query()->where('uuid', $uuid)->firstOrFail();
+
+        /** @var User $actor */
+        $actor = $request->user();
+
+        $page = $this->ledger->parties($actor, $user, $request->only(['search', 'per_page', 'cursor']));
+
+        $rows = collect($page->items())->map(fn (Party $party): array => [
+            'uuid' => $party->uuid,
+            'name' => $party->name,
+            'phone' => $party->phone,
+            'type' => $party->type?->value,
+            'currency_code' => $party->currency_code,
+            // Strings; positive = the party owes the customer.
+            'opening_balance' => (string) $party->opening_balance,
+            'current_balance' => (string) $party->current_balance,
+            'created_at' => $party->created_at?->format('d-m-Y'),
+        ])->all();
+
+        return $this->success($rows, null, 200, [
+            'next_cursor' => $page->nextCursor()?->encode(),
+            'totals' => $this->parties->totals((int) $user->id),
         ]);
     }
 

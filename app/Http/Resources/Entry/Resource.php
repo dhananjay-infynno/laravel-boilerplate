@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\Entry;
 
+use App\Http\Resources\Category\Resource as CategoryResource;
 use App\Models\Entry;
 use App\Traits\ResourceFilterable;
 use Dedoc\Scramble\Attributes\SchemaName;
@@ -61,9 +62,12 @@ final class Resource extends JsonResource
             'name' => (string) $this->resource->party->name,
         ]);
 
-        $data['category'] = $this->whenLoaded('category', fn (): array => [
+        // Null-safe: an entry may have no category. Built-in names are shown in
+        // the request's language.
+        $data['category'] = $this->whenLoaded('category', fn (): ?array => $this->resource->category === null ? null : [
             'uuid' => (string) $this->resource->category->uuid,
-            'name' => (string) $this->resource->category->name,
+            'name' => CategoryResource::displayName($this->resource->category),
+            'color' => $this->resource->category->color,
         ]);
 
         return $data;

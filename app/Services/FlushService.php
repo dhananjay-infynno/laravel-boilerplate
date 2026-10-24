@@ -104,6 +104,9 @@ final readonly class FlushService
             $balancesDeleted = EntryBalance::query()->where('user_id', $user->id)->delete();
             $entriesDeleted = Entry::query()->where('user_id', $user->id)->forceDelete();
 
+            // Their receipt rows go by FK cascade; the files go here.
+            Storage::disk(\App\Services\AttachmentService::DISK)->deleteDirectory("attachments/{$user->uuid}");
+
             /*
              * Daily summaries are a CACHE derived from entries. Leaving them
              * behind means reports keep rendering figures for entries that no

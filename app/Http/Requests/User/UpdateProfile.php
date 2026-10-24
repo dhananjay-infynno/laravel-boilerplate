@@ -41,8 +41,9 @@ class UpdateProfile extends FormRequest
             'last_name' => ['sometimes', 'nullable', 'string', 'max:120'],
             'username' => ['sometimes', 'string', 'max:120', 'unique:users,username,'.Auth::id()],
 
+            // The one phone column. An old client's `mobile_no` is folded into
+            // it in prepareForValidation(); `mobile_no` is no longer written.
             'phone' => ['sometimes', 'nullable', 'string', 'min:8', 'max:20'],
-            'mobile_no' => ['sometimes', 'nullable', 'string', 'min:8', 'max:15'],
             'country_code' => ['sometimes', 'nullable', 'string', 'max:5'],
             'timezone' => ['sometimes', 'string', 'max:64', 'timezone'],
             'currency_code' => ['sometimes', 'string', 'size:3'],
@@ -69,6 +70,11 @@ class UpdateProfile extends FormRequest
      */
     protected function prepareForValidation(): void
     {
+        if (! $this->has('phone') && $this->has('mobile_no')) {
+            $mobile = $this->input('mobile_no');
+            $this->merge(['phone' => is_string($mobile) && trim($mobile) !== '' ? trim($mobile) : null]);
+        }
+
         $name = trim((string) $this->input('name'));
 
         if ($name === '' || $this->has('first_name')) {

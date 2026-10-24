@@ -3,8 +3,10 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\Api\V1\AccountController;
+use App\Http\Controllers\Api\V1\AttachmentController;
 use App\Http\Controllers\Api\V1\AccountDeletionController;
 use App\Http\Controllers\Api\V1\AuthController;
+use App\Http\Controllers\Api\V1\CategoryController;
 use App\Http\Controllers\Api\V1\CountryController;
 use App\Http\Controllers\Api\V1\EntryController;
 use App\Http\Controllers\Api\V1\PartyController;
@@ -82,6 +84,14 @@ Route::get('exports/{export}/file', [ExportController::class, 'downloadSigned'])
  * Authorization header, so the signature is the credential. `#print` opens the
  * print dialog, where the customer picks "Save as PDF".
  */
+/*
+ * A receipt attachment's file — signed for 30 minutes by the attachments list,
+ * because an <img>, a browser tab or the phone's viewer carries no bearer token.
+ */
+Route::get('attachments/{attachment}/file', [AttachmentController::class, 'file'])
+    ->middleware(['signed', 'throttle:120,1'])
+    ->name('attachments.file');
+
 Route::get('invoices/{invoice}/file', [SubscriptionController::class, 'downloadInvoiceSigned'])
     ->middleware('signed')
     ->name('billing.invoices.download.signed');
@@ -184,7 +194,17 @@ Route::middleware(['auth:api', 'single.session'])->group(function (): void {
             ->name('entries.store');
 
         Route::delete('entries/{entry}', [EntryController::class, 'destroy'])->name('entries.destroy');
+
+        Route::post('entries/{entry}/attachments', [AttachmentController::class, 'store'])
+            ->middleware('throttle:30,1')
+            ->name('entries.attachments.store');
     });
+
+    // Receipts: listing and removing stay open after a plan lapses — nobody
+    // should lose sight of a bill because they stopped paying.
+    Route::get('entries/{entry}/attachments', [AttachmentController::class, 'index'])->name('entries.attachments.index');
+    Route::delete('entries/{entry}/attachments/{attachment}', [AttachmentController::class, 'destroy'])
+        ->name('entries.attachments.destroy');
 
     /* ----------------------------------------------------------------- Parties */
 
@@ -205,6 +225,20 @@ Route::middleware(['auth:api', 'single.session'])->group(function (): void {
             ->name('parties.transactions.store');
         Route::delete('parties/{party}/transactions/{transaction}', [PartyController::class, 'destroyTransaction'])
             ->name('parties.transactions.destroy');
+    });
+
+    /* -------------------------------------------------------------- Categories */
+
+    // The built-in set plus the customer's own. Reads stay open to a lapsed
+    // subscriber like every other ledger read.
+    Route::get('categories', [CategoryController::class, 'index'])->name('categories.index');
+
+    Route::middleware('can.write')->group(function (): void {
+        Route::post('categories', [CategoryController::class, 'store'])
+            ->middleware('throttle:30,1')
+            ->name('categories.store');
+        Route::patch('categories/{category}', [CategoryController::class, 'update'])->name('categories.update');
+        Route::delete('categories/{category}', [CategoryController::class, 'destroy'])->name('categories.destroy');
     });
 
     /* ------------------------------------------------------ External transfers */
@@ -249,6 +283,7 @@ Route::middleware(['auth:api', 'single.session'])->group(function (): void {
     });
 
     Route::get('reports/party', [PartyController::class, 'outstanding'])->name('reports.party');
+    Route::get('reports/category', [CategoryController::class, 'report'])->name('reports.category');
 
     /* ------------------------------------------------------ Export and flush */
 

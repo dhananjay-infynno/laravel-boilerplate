@@ -271,10 +271,18 @@ class User extends Authenticatable implements HasLocalePreference, OAuthenticata
         );
     }
 
+    /**
+     * The phone number as stored in `users.phone`, the one phone column.
+     *
+     * This used to glue `country_code` in front of `mobile_no` — but
+     * `country_code` is the ISO country ("IN"), not a dialling code, so it
+     * produced "IN 9876543210". The number is shown exactly as the customer
+     * typed it; an empty string when there is none.
+     */
     protected function displayMobileNo(): Attribute
     {
         return Attribute::make(
-            get: fn () => $this->country_code . ' ' . $this->mobile_no,
+            get: fn () => trim((string) ($this->phone ?? '')),
         );
     }
 }

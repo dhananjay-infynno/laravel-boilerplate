@@ -106,7 +106,7 @@ final readonly class AdminUserService
                     $inner->where('email', 'like', "{$search}%")
                         ->orWhere('first_name', 'like', "{$search}%")
                         ->orWhere('last_name', 'like', "{$search}%")
-                        ->orWhere('mobile_no', 'like', "{$search}%")
+                        ->orWhere('phone', 'like', "{$search}%")
                         // Exact only: a uuid prefix search cannot use the index
                         // and there is no reason to type half of one.
                         ->orWhere('uuid', $search);
@@ -251,12 +251,12 @@ final readonly class AdminUserService
         $before = [
             'first_name' => $user->first_name,
             'last_name' => $user->last_name,
-            'mobile_no' => $user->mobile_no,
+            'phone' => $user->phone,
             'email' => $user->email,
         ];
 
         $userChanges = array_intersect_key($input, array_flip([
-            'first_name', 'last_name', 'mobile_no', 'country_code', 'currency_code',
+            'first_name', 'last_name', 'phone', 'country_code', 'currency_code',
         ]));
 
         // Language is `users.locale` — it decides which language their emails
@@ -302,7 +302,7 @@ final readonly class AdminUserService
             'after' => [
                 'first_name' => $user->first_name,
                 'last_name' => $user->last_name,
-                'mobile_no' => $user->mobile_no,
+                'phone' => $user->phone,
                 'email' => $user->email,
             ],
             'settings' => $settingChanges + (array_key_exists('locale', $userChanges) ? ['language' => $userChanges['locale']] : []),

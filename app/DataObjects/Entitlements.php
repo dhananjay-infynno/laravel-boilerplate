@@ -25,6 +25,8 @@ final readonly class Entitlements
         public ?CarbonImmutable $trialEndsAt = null,
         public ?CarbonImmutable $currentPeriodEnd = null,
         public ?CarbonImmutable $graceEndsAt = null,
+        /** Receipt attachments — the plan's `attachments` feature. */
+        public bool $canAttach = false,
     ) {}
 
     /**
@@ -68,6 +70,7 @@ final readonly class Entitlements
             'max_accounts' => $this->maxAccounts,
             'can_write' => $this->canWrite,
             'can_external_transfer' => $this->canExternalTransfer,
+            'can_attach' => $this->canAttach,
             // Deliberately always true. Locking someone out of their own
             // financial records because they stopped paying is bad practice and
             // a legal problem under GDPR and India's DPDP Act. Do not

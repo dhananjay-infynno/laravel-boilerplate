@@ -36,7 +36,9 @@ class Register extends FormRequest
             'email' => ['required', 'email', 'max:255', 'unique:users'],
             'password' => ['required', 'min:8', 'confirmed'],
             'country_code' => ['nullable', 'max:5'],
-            'mobile_no' => ['nullable', 'min:8', 'max:15'],
+            // One phone column: `users.phone`. `mobile_no` from an old client is
+            // folded into it in prepareForValidation() and never stored.
+            'phone' => ['nullable', 'string', 'min:8', 'max:20'],
             'timezone' => ['nullable', 'string', 'max:64', 'timezone'],
             'referral_code' => ['nullable', 'string', 'max:12'],
         ];
@@ -64,6 +66,10 @@ class Register extends FormRequest
 
         if ($this->input('username') === null) {
             $merge['username'] = $this->deriveUsername();
+        }
+
+        if ($this->input('phone') === null && is_string($this->input('mobile_no')) && trim($this->input('mobile_no')) !== '') {
+            $merge['phone'] = trim($this->input('mobile_no'));
         }
 
         if ($merge !== []) {
