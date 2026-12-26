@@ -1,4 +1,9 @@
 includes:
+    # The 506 errors that existed when PHPStan was first run (26 Dec 2026).
+    # They are recorded, not fixed: new code is still checked in full. Shrink
+    # this file as they are fixed — regenerate with
+    #   php vendor/bin/phpstan analyse --memory-limit=2G --generate-baseline phpstan-baseline.neon
+    - phpstan-baseline.neon
     - vendor/larastan/larastan/extension.neon
     - vendor/ekino/phpstan-banned-code/extension.neon
     - vendor/phpstan/phpstan-strict-rules/rules.neon

@@ -1,16 +1,40 @@
 #!/bin/sh
 
-# Run lint-staged for staged PHP files (duster fix)
+# Find PHP. The vendor/bin scripts start with `#!/usr/bin/env php`, which fails
+# under Git Bash on Windows when PHP is on PATH only as php.bat (Laravel Herd).
+# Calling them through $PHP works on every platform. php.bat is searched for by
+# hand: under plain `sh` (how git runs hooks) `command -v php.bat` finds
+# nothing even when its folder is on PATH.
+find_in_path() {
+    _ifs=$IFS
+    IFS=:
+    for _dir in $PATH; do
+        if [ -f "$_dir/$1" ]; then
+            IFS=$_ifs
+            echo "$_dir/$1"
+            return 0
+        fi
+    done
+    IFS=$_ifs
+    return 1
+}
+
+PHP=$(command -v php 2>/dev/null || find_in_path php.bat || find_in_path php.exe)
+
+if [ -z "$PHP" ]; then
+    echo "pre-commit: PHP not found on PATH" >&2
+    exit 1
+fi
+
+# Format staged PHP files with duster (Pint, PHP-CS-Fixer, TLint). This is the
+# only formatter: a separate whole-repo `pint` run used pint.json, which
+# disagrees with duster, and rewrote ~320 untouched files on every commit.
 npx --no-install lint-staged || exit 1
 
-# Run Laravel Pint for code style
-./vendor/bin/pint || exit 1
+# Static analysis. Errors that predate phpstan-baseline.neon are recorded
+# there; anything new fails the commit.
+"$PHP" vendor/bin/phpstan --memory-limit=2G analyse || exit 1
 
-# Run PHPStan for static analysis
-./vendor/bin/phpstan --memory-limit=2G analyse || exit 1
-
-# Run PHPUnit tests
-./vendor/bin/phpunit || exit 1
-
-# Add more commands below as needed
-# e.g., npm run test:js || exit 1
+# Tests. phpunit.xml forces the main_test database, never the dev one —
+# create it once with: CREATE DATABASE main_test;
+"$PHP" vendor/bin/phpunit || exit 1
