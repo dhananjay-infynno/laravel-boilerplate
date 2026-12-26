@@ -1,19 +1,19 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\Services;
 
-use App\Exceptions\Domain\FeatureNotInPlanException;
-use App\Models\Entry;
-use App\Models\EntryAttachment;
 use App\Models\User;
+use App\Models\Entry;
+use Illuminate\Support\Str;
+use App\Models\EntryAttachment;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use App\Exceptions\Domain\FeatureNotInPlanException;
 
 /**
  * Receipt attachments: a photo or PDF of the bill, on an entry.
@@ -78,7 +78,10 @@ final class AttachmentService
                     ]);
                 }
 
-                $attachment = EntryAttachment::create([
+                // forceCreate: every value here is server-generated, and `uuid`
+                // must be the one already used as the file name above — it is
+                // deliberately not fillable, so create() threw on it.
+                $attachment = EntryAttachment::query()->forceCreate([
                     'uuid' => $uuid,
                     'user_id' => $entry->user_id,
                     'entry_id' => $entry->id,

@@ -1,13 +1,14 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\Http\Requests\Party;
 
+use App\Support\Money;
 use App\Enums\PartyType;
 use App\Rules\EnabledCurrency;
-use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Foundation\Http\FormRequest;
 
 /**
  * `opening_balance` is SIGNED: positive = they already owe you, negative = you
@@ -31,7 +32,7 @@ final class StoreParty extends FormRequest
             'email' => ['nullable', 'email', 'max:120'],
             'type' => ['sometimes', Rule::in(PartyType::values())],
             'currency_code' => ['nullable', 'string', 'size:3', new EnabledCurrency],
-            'opening_balance' => ['nullable', 'decimal:0,4', 'max_digits:18'],
+            'opening_balance' => ['nullable', 'decimal:0,4', Money::AMOUNT_RULE],
             'notes' => ['nullable', 'string', 'max:500'],
         ];
     }

@@ -1,22 +1,22 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace Tests\Feature\Export;
 
-use App\Enums\ExportStatus;
-use App\Exceptions\Domain\FlushNotAllowedException;
+use Tests\TestCase;
 use App\Models\Entry;
 use App\Models\Export;
-use App\Models\FlushLog;
-use App\Services\FlushService;
 use App\Support\Money;
-use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Storage;
+use App\Models\FlushLog;
+use App\Enums\ExportStatus;
+use App\Services\FlushService;
 use PHPUnit\Framework\Attributes\Test;
-use Tests\Support\AssertsLedgerIntegrity;
+use Illuminate\Support\Facades\Storage;
 use Tests\Support\CreatesLedgerFixtures;
-use Tests\TestCase;
+use Tests\Support\AssertsLedgerIntegrity;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use App\Exceptions\Domain\FlushNotAllowedException;
 
 /**
  * The flush guards.
@@ -35,26 +35,6 @@ final class FlushGuardTest extends TestCase
         $this->seedRoles();
         $this->seedPlans();
         Storage::fake('local');
-    }
-
-    /**
-     * A completed export with a real file behind it — the happy path.
-     */
-    private function completedExport(int $userId, array $overrides = []): Export
-    {
-        $path = "exports/{$userId}/test.xlsx";
-        Storage::disk('local')->put($path, 'fake export contents');
-
-        return Export::query()->create(array_merge([
-            'user_id' => $userId,
-            'type' => 'full',
-            'format' => 'xlsx',
-            'filters' => [],
-            'status' => ExportStatus::Completed,
-            'file_path' => $path,
-            'row_count' => 3,
-            'expires_at' => now()->addDays(7),
-        ], $overrides));
     }
 
     /* ------------------------------------------------------- happy path */
@@ -282,5 +262,27 @@ final class FlushGuardTest extends TestCase
         ])->assertStatus(422);
 
         $this->assertSame(1, Entry::query()->where('user_id', $user->id)->count());
+    }
+
+    /**
+     * A completed export with a real file behind it — the happy path.
+     */
+    private function completedExport(int $userId, array $overrides = []): Export
+    {
+        $path = "exports/{$userId}/test.xlsx";
+        Storage::disk('local')->put($path, 'fake export contents');
+
+        // forceCreate: callers may back-date `created_at`, which the model
+        // rightly does not allow through mass assignment.
+        return Export::query()->forceCreate(array_merge([
+            'user_id' => $userId,
+            'type' => 'full',
+            'format' => 'xlsx',
+            'filters' => [],
+            'status' => ExportStatus::Completed,
+            'file_path' => $path,
+            'row_count' => 3,
+            'expires_at' => now()->addDays(7),
+        ], $overrides));
     }
 }

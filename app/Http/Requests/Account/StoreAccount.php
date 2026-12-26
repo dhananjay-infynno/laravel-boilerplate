@@ -1,12 +1,13 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\Http\Requests\Account;
 
+use App\Support\Money;
 use App\Enums\AccountStatus;
-use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Foundation\Http\FormRequest;
 
 final class StoreAccount extends FormRequest
 {
@@ -34,7 +35,7 @@ final class StoreAccount extends FormRequest
             'description' => ['nullable', 'string', 'max:255'],
             // `decimal:0,4`, never `numeric`: numeric accepts 1e5, and nobody
             // typed that as an opening balance.
-            'opening_balance' => ['required', 'decimal:0,4', 'min:0', 'max_digits:18'],
+            'opening_balance' => ['required', 'decimal:0,4', 'min:0', Money::AMOUNT_RULE],
             'currency_code' => ['nullable', 'string', 'size:3'],
             'is_main' => ['sometimes', 'boolean'],
             'allow_overdraft' => ['sometimes', 'boolean'],

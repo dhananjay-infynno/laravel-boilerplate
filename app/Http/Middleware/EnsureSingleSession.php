@@ -1,17 +1,18 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\Http\Middleware;
 
-use App\Exceptions\Domain\SessionRevokedException;
+use Closure;
 use App\Models\User;
 use App\Models\UserSession;
-use Closure;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
+use Laravel\Passport\AccessToken;
 use Laravel\Passport\TransientToken;
+use Illuminate\Support\Facades\Cache;
 use Symfony\Component\HttpFoundation\Response;
+use App\Exceptions\Domain\SessionRevokedException;
 
 /**
  * One live session PER PLATFORM — `docs/00-MASTER-PLAN.md` §4.8.
@@ -96,6 +97,11 @@ final class EnsureSingleSession
     /** 24 hours. */
     public const CACHE_TTL_SECONDS = 86400;
 
+    public static function cacheKey(int $userId): string
+    {
+        return "user:{$userId}:sessions";
+    }
+
     public function handle(Request $request, Closure $next): Response
     {
         $user = $request->user();
@@ -132,16 +138,19 @@ final class EnsureSingleSession
         return $next($request);
     }
 
-    public static function cacheKey(int $userId): string
-    {
-        return "user:{$userId}:sessions";
-    }
-
     /**
      * The id of the access token on this request.
      *
-     * Passport 13 exposes it on the token model. Deliberately avoids anything
-     * that would issue a query — this runs on every request.
+     * Deliberately avoids anything that would issue a query — this runs on
+     * every request.
+     *
+     * Passport 13 hands the request an AccessToken built from the JWT's
+     * claims, and the id is its `oauth_access_token_id` attribute. Do NOT call
+     * getKey() on it: that is forwarded to the Token MODEL, which costs a
+     * database lookup, and on a token built by Passport::actingAs() (tests)
+     * there is no id and no model, so it is a call on null — a 500 on every
+     * authenticated request. Reading the attribute returns null there instead,
+     * which falls into the "nothing to check" path below.
      */
     private function tokenId(User $user): ?string
     {
@@ -151,7 +160,7 @@ final class EnsureSingleSession
             return null;
         }
 
-        $id = $token->getKey();
+        $id = $token instanceof AccessToken ? $token->oauth_access_token_id : $token->getKey();
 
         return is_scalar($id) && (string) $id !== '' ? (string) $id : null;
     }

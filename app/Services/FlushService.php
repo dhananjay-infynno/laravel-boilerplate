@@ -1,23 +1,23 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\Services;
 
-use App\Enums\ExportStatus;
-use App\Exceptions\Domain\DomainException;
-use App\Models\Account;
-use App\Models\Entry;
-use App\Models\EntryBalance;
-use App\Models\Export;
-use App\Models\FlushLog;
 use App\Models\User;
+use App\Models\Entry;
+use App\Models\Export;
 use App\Support\Money;
+use App\Models\Account;
+use App\Models\FlushLog;
+use App\Enums\ExportStatus;
 use Carbon\CarbonImmutable;
+use App\Models\EntryBalance;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use App\Exceptions\Domain\DomainException;
 
 /**
  * ═══════════════════════════════════════════════════════════════════════════
@@ -92,9 +92,10 @@ final readonly class FlushService
                  * "opening + sum(entries) = current" true when there are now
                  * zero entries.
                  */
+                // Only `opening_balance`: the accounts table has no opening-balance
+                // date column, and writing one rolled the whole flush back.
                 $account->forceFill([
                     'opening_balance' => $balance,
-                    'opening_balance_date' => CarbonImmutable::now()->toDateString(),
                 ])->save();
             }
 
@@ -105,7 +106,7 @@ final readonly class FlushService
             $entriesDeleted = Entry::query()->where('user_id', $user->id)->forceDelete();
 
             // Their receipt rows go by FK cascade; the files go here.
-            Storage::disk(\App\Services\AttachmentService::DISK)->deleteDirectory("attachments/{$user->uuid}");
+            Storage::disk(AttachmentService::DISK)->deleteDirectory("attachments/{$user->uuid}");
 
             /*
              * Daily summaries are a CACHE derived from entries. Leaving them

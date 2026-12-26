@@ -1,6 +1,6 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\Support;
 
@@ -26,6 +26,17 @@ final class Money
     public const SCALE = 4;
 
     public const ZERO = '0.0000';
+
+    /**
+     * Validation rule capping an input amount to what DECIMAL(18,4) can hold:
+     * up to 14 whole digits and 4 decimals, optionally signed. Use alongside
+     * `decimal:0,4` and the field's own sign rule (`gt:0`, `min:0`).
+     *
+     * NOT `max_digits:18`: Laravel's max_digits accepts only the characters
+     * 0-9, so it rejected every amount with a decimal point or a minus sign —
+     * "150.50" came back as "must not have more than 18 digits".
+     */
+    public const AMOUNT_RULE = 'regex:/^-?\d{1,14}(\.\d{1,4})?$/';
 
     public static function add(string $a, string $b): string
     {
@@ -184,6 +195,6 @@ final class Money
         $last3 = substr($whole, -3);
         $rest = substr($whole, 0, -3);
 
-        return preg_replace('/\B(?=(\d{2})+(?!\d))/', ',', $rest).','.$last3;
+        return preg_replace('/\B(?=(\d{2})+(?!\d))/', ',', $rest) . ',' . $last3;
     }
 }

@@ -1,16 +1,17 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace Tests\Feature\Category;
 
+use Tests\TestCase;
 use App\Models\Category;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
+use Database\Seeders\PlanSeeder;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Support\CreatesLedgerFixtures;
-use Tests\TestCase;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 
 /**
  * Categories: the built-in set plus each customer's own, a filter on the
@@ -24,26 +25,11 @@ final class CategoryTest extends TestCase
     {
         parent::setUp();
         $this->seedRoles();
-        $this->seedPlans();
+        // Plans only, not seedPlans(): that also runs CategorySeeder, and these
+        // tests build their own built-in set with system() and assert on it
+        // exactly. Starting a trial needs plans, not categories.
+        $this->seed(PlanSeeder::class);
         $this->setUpPassport();
-    }
-
-    private function system(string $name, string $type): Category
-    {
-        return Category::create([
-            'user_id' => null,
-            'name' => $name,
-            'type' => $type,
-            'is_system' => true,
-            'sort_order' => 1,
-        ]);
-    }
-
-    private function postEntry(array $body): TestResponse
-    {
-        return $this->postJson('/api/v1/entries', $body + ['entry_date' => now()->toDateString()], [
-            'Idempotency-Key' => (string) Str::uuid(),
-        ]);
     }
 
     #[Test]
@@ -178,5 +164,23 @@ final class CategoryTest extends TestCase
             ->assertJsonPath('data.category.name', 'Diwali stock');
 
         $this->assertNotContains('Diwali stock', collect($this->getJson('/api/v1/categories')->json('data'))->pluck('name')->all());
+    }
+
+    private function system(string $name, string $type): Category
+    {
+        return Category::create([
+            'user_id' => null,
+            'name' => $name,
+            'type' => $type,
+            'is_system' => true,
+            'sort_order' => 1,
+        ]);
+    }
+
+    private function postEntry(array $body): TestResponse
+    {
+        return $this->postJson('/api/v1/entries', $body + ['entry_date' => now()->toDateString()], [
+            'Idempotency-Key' => (string) Str::uuid(),
+        ]);
     }
 }

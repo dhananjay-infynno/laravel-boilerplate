@@ -1,18 +1,19 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\Http\Requests\Entry;
 
-use App\DataObjects\CreateEntryData;
-use App\Enums\CategoryType;
-use App\Enums\EntryType;
-use App\Models\Account;
-use App\Models\Category;
 use App\Models\Party;
-use Illuminate\Foundation\Http\FormRequest;
+use App\Support\Money;
+use App\Models\Account;
+use App\Enums\EntryType;
+use App\Models\Category;
+use App\Enums\CategoryType;
 use Illuminate\Validation\Rule;
+use App\DataObjects\CreateEntryData;
 use Illuminate\Validation\Validator;
+use Illuminate\Foundation\Http\FormRequest;
 
 /**
  * Clients send UUIDs; internal ids never leave the API.
@@ -41,7 +42,7 @@ final class StoreEntry extends FormRequest
             'type' => ['required', Rule::in(array_column(EntryType::cases(), 'value'))],
             'entry_date' => ['required', 'date_format:Y-m-d'],
             'entry_time' => ['nullable', 'date_format:H:i:s'],
-            'amount' => ['required', 'decimal:0,4', 'gt:0', 'max_digits:18'],
+            'amount' => ['required', 'decimal:0,4', 'gt:0', Money::AMOUNT_RULE],
             'from_account_uuid' => ['nullable', 'uuid'],
             'to_account_uuid' => ['nullable', 'uuid'],
             'remarks' => ['nullable', 'string', 'max:500'],
