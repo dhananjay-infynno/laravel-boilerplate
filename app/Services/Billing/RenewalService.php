@@ -1,30 +1,30 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\Services\Billing;
 
-use App\DataObjects\GatewayInvoice;
-use App\DataObjects\GatewaySubscription;
-use App\DataObjects\RenewalResult;
+use Throwable;
+use App\Models\User;
+use App\Models\Payment;
+use Carbon\CarbonImmutable;
+use App\Models\Subscription;
+use App\Enums\WebhookEventType;
 use App\DataObjects\WebhookEvent;
 use App\Enums\SubscriptionStatus;
-use App\Enums\WebhookEventType;
-use App\Exceptions\Billing\RenewalNotPossible;
-use App\Models\Payment;
-use App\Models\Subscription;
-use App\Models\User;
-use App\Notifications\Billing\PaymentLinkNotice;
+use App\DataObjects\RenewalResult;
+use App\DataObjects\GatewayInvoice;
 use App\Services\Admin\AuditLogger;
-use App\Services\EntitlementService;
-use App\Services\PaymentGatewayManager;
-use App\Services\SubscriptionService;
-use Carbon\CarbonImmutable;
-use Illuminate\Contracts\Cache\LockTimeoutException;
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
-use Throwable;
+use App\Services\EntitlementService;
+use App\Services\SubscriptionService;
+use Illuminate\Support\Facades\Cache;
+use App\Services\PaymentGatewayManager;
+use App\DataObjects\GatewaySubscription;
+use Illuminate\Database\Eloquent\Builder;
+use App\Exceptions\Billing\RenewalNotPossible;
+use App\Notifications\Billing\PaymentLinkNotice;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 
 /**
  * Renewal — the ONE place a subscription's renewal is brought up to date.
@@ -84,11 +84,37 @@ final readonly class RenewalService
     ) {}
 
     /**
+     * Subscriptions that may have a renewal this server has not seen.
+     *
+     * Compared as DATES, through the query builder. The query this replaces
+     * compared `current_period_end` — a TIMESTAMP column — to an integer epoch.
+     * MySQL reads the column as the number 20261005103000 and the epoch as
+     * 1791…, so "period has ended" was never true and the hourly reconcile only
+     * ever looked at rows with no period at all.
+     *
+     * @return Builder<Subscription>
+     */
+    public static function dueQuery(): Builder
+    {
+        $now = CarbonImmutable::now();
+
+        return Subscription::query()
+            ->nonTerminal()
+            ->whereNotNull('gateway_subscription_id')
+            ->where(function (Builder $q) use ($now): void {
+                $q->whereNull('current_period_end')
+                    ->orWhere('current_period_end', '<=', $now)
+                    ->orWhere('next_billing_at', '<=', $now)
+                    ->orWhere('status', SubscriptionStatus::PastDue->value);
+            });
+    }
+
+    /**
      * Bring one subscription's renewal up to date.
      *
-     * @param  bool  $dryRun      Read from the gateway and report; write nothing, send nothing.
-     * @param  bool  $sendLink    Send the customer the payment link for an unpaid cycle (email, in-app, push).
-     * @param  bool  $forceLink   Ignore the 24-hour resend cooldown.
+     * @param  bool  $dryRun  Read from the gateway and report; write nothing, send nothing.
+     * @param  bool  $sendLink  Send the customer the payment link for an unpaid cycle (email, in-app, push).
+     * @param  bool  $forceLink  Ignore the 24-hour resend cooldown.
      * @param  User|null  $actor  The staff member, when an admin pressed the button. Audited.
      *
      * @throws RenewalNotPossible
@@ -119,32 +145,6 @@ final readonly class RenewalService
         } catch (LockTimeoutException) {
             throw RenewalNotPossible::busy();
         }
-    }
-
-    /**
-     * Subscriptions that may have a renewal this server has not seen.
-     *
-     * Compared as DATES, through the query builder. The query this replaces
-     * compared `current_period_end` — a TIMESTAMP column — to an integer epoch.
-     * MySQL reads the column as the number 20261005103000 and the epoch as
-     * 1791…, so "period has ended" was never true and the hourly reconcile only
-     * ever looked at rows with no period at all.
-     *
-     * @return Builder<Subscription>
-     */
-    public static function dueQuery(): Builder
-    {
-        $now = CarbonImmutable::now();
-
-        return Subscription::query()
-            ->nonTerminal()
-            ->whereNotNull('gateway_subscription_id')
-            ->where(function (Builder $q) use ($now): void {
-                $q->whereNull('current_period_end')
-                    ->orWhere('current_period_end', '<=', $now)
-                    ->orWhere('next_billing_at', '<=', $now)
-                    ->orWhere('status', SubscriptionStatus::PastDue->value);
-            });
     }
 
     private function run(
@@ -240,6 +240,7 @@ final readonly class RenewalService
                 'amount_due' => $open->amountDue,
                 'currency_code' => $open->currencyCode,
                 'short_url' => $open->shortUrl,
+                'order_id' => filled($open->raw['order_id'] ?? null) ? (string) $open->raw['order_id'] : null,
                 'issued_at' => $open->issuedAt,
             ],
             linkSent: $linkSent,
@@ -278,7 +279,7 @@ final readonly class RenewalService
      * One query for all of them, not one per invoice.
      *
      * @param  list<GatewayInvoice>  $invoices  oldest first
-     * @return list<GatewayInvoice>  oldest first
+     * @return list<GatewayInvoice> oldest first
      */
     private function missedCharges(array $invoices): array
     {
@@ -433,6 +434,10 @@ final readonly class RenewalService
             $metadata['open_invoice'] = [
                 'gateway_invoice_id' => $open->gatewayInvoiceId,
                 'url' => $open->shortUrl,
+                // The invoice's order: lets the web app take this payment in
+                // Razorpay's on-page checkout instead of sending the customer
+                // off to the hosted invoice page.
+                'order_id' => filled($open->raw['order_id'] ?? null) ? (string) $open->raw['order_id'] : null,
                 // String, from paise via Money::fromPaise. Never a float.
                 'amount_due' => $open->amountDue,
                 'currency_code' => $open->currencyCode,

@@ -1,37 +1,35 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\Services;
 
-use App\Actions\Auth\StartTrialAction;
+use Carbon\Carbon;
+use App\Models\User;
+use App\Models\UserOtp;
 use App\Enums\AppSetting;
 use App\Enums\UserOtpFor;
 use App\Enums\UserStatus;
-use App\Exceptions\Domain\InvalidCredentialsException;
-use App\Exceptions\Domain\InvalidOtpException;
-use App\Exceptions\Domain\OtpExpiredException;
-use App\Exceptions\Domain\PasswordResetFailedException;
-use App\Exceptions\Domain\RegistrationClosedException;
-use App\Exceptions\Domain\UserInactiveException;
-use App\Http\Resources\User\Resource as UserResource;
-use App\Http\Resources\Setting\UserSettingResource;
 use App\Libraries\Helper;
-use App\Mail\EmailVerificationOtp;
-use App\Mail\ForgetPasswordOtp;
 use App\Mail\WelcomeUser;
-use App\Models\User;
-use App\Models\UserDevice;
-use App\Models\UserOtp;
-use App\Services\PushTokenService;
-use Carbon\Carbon;
+use Laravel\Passport\Token;
+use App\Mail\ForgetPasswordOtp;
+use App\Mail\EmailVerificationOtp;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use App\Actions\Auth\StartTrialAction;
 use Illuminate\Support\Facades\Password;
+use App\Exceptions\Domain\InvalidOtpException;
+use App\Exceptions\Domain\OtpExpiredException;
 use Laravel\Passport\PersonalAccessTokenResult;
-use Laravel\Passport\Token;
+use App\Exceptions\Domain\UserInactiveException;
+use App\Http\Resources\Setting\UserSettingResource;
+use App\Http\Resources\User\Resource as UserResource;
+use App\Exceptions\Domain\InvalidCredentialsException;
+use App\Exceptions\Domain\RegistrationClosedException;
+use App\Exceptions\Domain\PasswordResetFailedException;
 
 class AuthService
 {
@@ -66,10 +64,9 @@ class AuthService
             throw new RegistrationClosedException;
         }
 
-        // `name` is a computed accessor, not a column; the others are handled
-        // separately. None may reach create().
-        $referralCode = $inputs['referral_code'] ?? null;
-        unset($inputs['name'], $inputs['referral_code'], $inputs['password_confirmation']);
+        // `name` is a computed accessor, not a column, and the confirmation is
+        // only for validation. Neither may reach create().
+        unset($inputs['name'], $inputs['password_confirmation']);
 
         /*
          * Start them in the language they signed up in.
@@ -89,16 +86,7 @@ class AuthService
         try {
             Mail::to($user)->send(new WelcomeUser($user));
         } catch (\Throwable $e) {
-            Log::info('Welcome mail failed: '.$e->getMessage());
-        }
-
-        if ($referralCode !== null) {
-            // TODO(referrals): resolve the code and record a `referrals` row.
-            // Deliberately never fails registration on a bad code.
-            Log::info('Referral code supplied at registration.', [
-                'user_id' => $user->id,
-                'code' => $referralCode,
-            ]);
+            Log::info('Welcome mail failed: ' . $e->getMessage());
         }
 
         $token = $user->createToken(config('app.name'));
@@ -428,7 +416,7 @@ class AuthService
         } catch (\Throwable $e) {
             // Never fail the request because mail failed — the user can resend,
             // and failing here would strand a registration mid-flight.
-            Log::error('OTP mail failed: '.$e->getMessage(), [
+            Log::error('OTP mail failed: ' . $e->getMessage(), [
                 'user_id' => $user->id,
                 'purpose' => $purpose->value,
             ]);

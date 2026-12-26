@@ -1,11 +1,11 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\Http\Requests\Auth;
 
-use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Str;
+use Illuminate\Foundation\Http\FormRequest;
 
 /**
  * `docs/02-API-SPEC.md` §2 specifies a single `name` field, which is what the
@@ -40,7 +40,6 @@ class Register extends FormRequest
             // folded into it in prepareForValidation() and never stored.
             'phone' => ['nullable', 'string', 'min:8', 'max:20'],
             'timezone' => ['nullable', 'string', 'max:64', 'timezone'],
-            'referral_code' => ['nullable', 'string', 'max:12'],
         ];
     }
 
@@ -88,6 +87,6 @@ class Register extends FormRequest
         $base = Str::slug(Str::before((string) $this->input('email', ''), '@'), '_');
         $base = $base !== '' ? Str::limit($base, 100, '') : 'user';
 
-        return $base.'_'.Str::lower(Str::random(6));
+        return $base . '_' . Str::lower(Str::random(6));
     }
 }

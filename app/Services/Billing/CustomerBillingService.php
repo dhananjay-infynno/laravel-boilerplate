@@ -1,21 +1,21 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\Services\Billing;
 
+use Throwable;
+use App\Models\User;
+use App\Models\PlanPrice;
+use Carbon\CarbonImmutable;
+use App\Models\Subscription;
 use App\DataObjects\BillingState;
 use App\Enums\SubscriptionStatus;
-use App\Models\PlanPrice;
-use App\Models\Subscription;
-use App\Models\User;
-use App\Services\SubscriptionService;
-use Carbon\CarbonImmutable;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use App\Services\SubscriptionService;
+use Illuminate\Support\Facades\Cache;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
-use Throwable;
 
 /**
  * The customer's side of billing: where they stand, and acting on it.
@@ -221,6 +221,7 @@ final readonly class CustomerBillingService
                 $graceEnds !== null && $graceEnds->isFuture() ? $this->day($graceEnds) : null,
             ),
             payUrl: $invoice['url'] ?? null,
+            payOrderId: isset($invoice['order_id']) && is_string($invoice['order_id']) ? $invoice['order_id'] : null,
             amountDue: $amount,
             currencyCode: $currency,
             endsOn: $graceEnds,
@@ -275,9 +276,12 @@ final readonly class CustomerBillingService
         $url = $state->payUrl;
 
         // We have not fetched the invoice yet (no sync since it failed). Ask now.
+        $orderId = $state->payOrderId;
+
         if ($url === null && $state->subscription !== null) {
             $result = $this->renewals->renew($state->subscription);
             $url = $result->openInvoice['short_url'] ?? null;
+            $orderId = $result->openInvoice['order_id'] ?? null;
 
             if ($url === null && $result->changed()) {
                 // The sync found it already paid — nothing is owed any more.
@@ -289,7 +293,9 @@ final readonly class CustomerBillingService
             throw new ConflictHttpException((string) __('billing.errors.no_link_yet'));
         }
 
-        return $this->intentFromUrl('pay_invoice', $url, $state);
+        return array_replace($this->intentFromUrl('pay_invoice', $url, $state), [
+            'razorpay_order_id' => is_string($orderId) && $orderId !== '' ? $orderId : null,
+        ]);
     }
 
     /**
@@ -345,6 +351,8 @@ final readonly class CustomerBillingService
             'prefill' => [],
             'notes' => [],
             'hosted_url' => $url,
+            // Only an invoice payment has one — see payNow().
+            'razorpay_order_id' => null,
             'mode' => $mode,
             'starts_on' => null,
             'amount_due' => $state->amountDue,
@@ -483,14 +491,14 @@ final readonly class CustomerBillingService
 
     private function renewsMessage(string $date, ?string $amount, ?string $method): string
     {
-        $key = 'billing.state.renews_on'.($amount !== null ? '_amount' : '').($method !== null ? '_method' : '');
+        $key = 'billing.state.renews_on' . ($amount !== null ? '_amount' : '') . ($method !== null ? '_method' : '');
 
         return (string) __($key, ['date' => $date, 'amount' => $amount, 'method' => $method]);
     }
 
     private function pastDueMessage(?string $amount, ?string $graceUntil): string
     {
-        $key = 'billing.state.past_due'.($amount !== null ? '_amount' : '').($graceUntil !== null ? '_grace' : '');
+        $key = 'billing.state.past_due' . ($amount !== null ? '_amount' : '') . ($graceUntil !== null ? '_grace' : '');
 
         return (string) __($key, ['amount' => $amount, 'date' => $graceUntil]);
     }
@@ -498,6 +506,6 @@ final readonly class CustomerBillingService
     /** `₹99.00` — for people, never computed with. */
     private function money(string $amount, ?string $currency): string
     {
-        return ($currency === null || $currency === 'INR' ? '₹' : $currency.' ').$amount;
+        return ($currency === null || $currency === 'INR' ? '₹' : $currency . ' ') . $amount;
     }
 }

@@ -205,7 +205,6 @@ return [
         'color' => 'રંગ',
         'icon' => 'આઇકન',
         'format' => 'ફોર્મેટ',
-        'referral_code' => 'રેફરલ કોડ',
         'billing_name' => 'બિલિંગ નામ',
         'billing_address' => 'બિલિંગ સરનામું',
         'billing_city' => 'શહેર',

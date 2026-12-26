@@ -1,11 +1,11 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\DataObjects;
 
-use App\Models\Subscription;
 use Carbon\CarbonImmutable;
+use App\Models\Subscription;
 
 /**
  * Where a customer stands, and the ONE thing they can do about it.
@@ -30,10 +30,15 @@ use Carbon\CarbonImmutable;
 final readonly class BillingState
 {
     public const NONE = 'none';
+
     public const RESUME = 'resume';
+
     public const PAY_NOW = 'pay_now';
+
     public const COMPLETE_CHECKOUT = 'complete_checkout';
+
     public const RENEW = 'renew';
+
     public const SUBSCRIBE = 'subscribe';
 
     public function __construct(
@@ -54,6 +59,8 @@ final readonly class BillingState
         public bool $autoRenew = false,
         /** Dates have passed and we are confirming with Razorpay — say so, do not show a stale date as fact. */
         public bool $syncing = false,
+        /** The open invoice's gateway order, so it can be paid in on-page checkout. */
+        public ?string $payOrderId = null,
     ) {}
 
     /** @return array<string, mixed> */

@@ -2,22 +2,22 @@
 
 namespace App\Models;
 
-use App\Enums\Permission as PermissionEnum;
-use App\Enums\UserStatus;
-use App\Observers\UserObserver;
-use App\Traits\BaseModel;
 use App\Traits\HasUuid;
+use App\Enums\UserStatus;
+use App\Traits\BaseModel;
 use Plank\Mediable\Mediable;
+use App\Observers\UserObserver;
 use Laravel\Passport\HasApiTokens;
 use Spatie\Permission\Traits\HasRoles;
 use Illuminate\Notifications\Notifiable;
+use App\Enums\Permission as PermissionEnum;
 use Illuminate\Database\Eloquent\SoftDeletes;
-use Illuminate\Database\Eloquent\Attributes\ObservedBy;
-use Illuminate\Database\Eloquent\Factories\HasFactory;
-use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Database\Eloquent\Relations\HasOne;
 use Laravel\Passport\Contracts\OAuthenticatable;
 use Illuminate\Database\Eloquent\Casts\Attribute;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Attributes\ObservedBy;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Contracts\Translation\HasLocalePreference;
 
@@ -36,19 +36,6 @@ class User extends Authenticatable implements HasLocalePreference, OAuthenticata
      * used throughout the test suite.
      */
     use BaseModel, HasApiTokens, HasFactory, HasRoles, HasUuid, Mediable, Notifiable, SoftDeletes;
-
-    /**
-     * Route-model binding stays on the primary key.
-     *
-     * HasUuid would otherwise switch this to `uuid`, silently breaking the
-     * existing admin route `users/{user}/change-status`. The public API never
-     * routes to a user by key — it uses /me — so there is nothing to gain and a
-     * broken admin panel to lose.
-     */
-    public function getRouteKeyName(): string
-    {
-        return 'id';
-    }
 
     /**
      * Columns the resource serialises on top of `$fillable`.
@@ -105,7 +92,6 @@ class User extends Authenticatable implements HasLocalePreference, OAuthenticata
         'current_session_id',
         'last_login_ip',
         'registration_source',
-        'referred_by_user_id',
         'is_suspended',
         'suspended_reason',
         // Starts the 30-day erasure clock. `accounts:purge` reads it.
@@ -136,6 +122,19 @@ class User extends Authenticatable implements HasLocalePreference, OAuthenticata
             'model' => UserDevice::class,
         ],
     ];
+
+    /**
+     * Route-model binding stays on the primary key.
+     *
+     * HasUuid would otherwise switch this to `uuid`, silently breaking the
+     * existing admin route `users/{user}/change-status`. The public API never
+     * routes to a user by key — it uses /me — so there is nothing to gain and a
+     * broken admin panel to lose.
+     */
+    public function getRouteKeyName(): string
+    {
+        return 'id';
+    }
 
     public function userDevice()
     {
@@ -194,6 +193,37 @@ class User extends Authenticatable implements HasLocalePreference, OAuthenticata
         return \App\Support\Language::resolve($this->locale) ?? \App\Support\Language::fallback();
     }
 
+    /**
+     * What this account may do in the admin area, as the CLIENT should see it.
+     *
+     * ── Why not just `getAllPermissions()` ──────────────────────────────────
+     *
+     * That reads `role_has_permissions`, and a super-admin's authority does not
+     * live there — it is a `Gate::before` rule in `AppServiceProvider`, so a
+     * permission added to the enum this morning is enforced as held but has no
+     * row behind it. Returning the rows alone would hand the panel a list that
+     * disagrees with the server: the nav item stays hidden while the endpoint
+     * behind it answers 200.
+     *
+     * A rendering hint, and only that. Every admin route re-checks server-side,
+     * so a client that forged this list would collect a 403 the moment it tried
+     * to use it.
+     *
+     * Both callers — `AuthService::authPayload()` and `GET /me` — go through
+     * here. They held two copies of the same expression once and drifted; that
+     * cost a release.
+     *
+     * @return list<string>
+     */
+    public function staffPermissions(): array
+    {
+        if ($this->hasRole(PermissionEnum::SUPER_ADMIN_ROLE)) {
+            return PermissionEnum::values();
+        }
+
+        return $this->getAllPermissions()->pluck('name')->values()->all();
+    }
+
     protected function casts(): array
     {
         return [
@@ -224,37 +254,6 @@ class User extends Authenticatable implements HasLocalePreference, OAuthenticata
             'deleted_at' => 'immutable_datetime',
             'status' => UserStatus::class,
         ];
-    }
-
-    /**
-     * What this account may do in the admin area, as the CLIENT should see it.
-     *
-     * ── Why not just `getAllPermissions()` ──────────────────────────────────
-     *
-     * That reads `role_has_permissions`, and a super-admin's authority does not
-     * live there — it is a `Gate::before` rule in `AppServiceProvider`, so a
-     * permission added to the enum this morning is enforced as held but has no
-     * row behind it. Returning the rows alone would hand the panel a list that
-     * disagrees with the server: the nav item stays hidden while the endpoint
-     * behind it answers 200.
-     *
-     * A rendering hint, and only that. Every admin route re-checks server-side,
-     * so a client that forged this list would collect a 403 the moment it tried
-     * to use it.
-     *
-     * Both callers — `AuthService::authPayload()` and `GET /me` — go through
-     * here. They held two copies of the same expression once and drifted; that
-     * cost a release.
-     *
-     * @return list<string>
-     */
-    public function staffPermissions(): array
-    {
-        if ($this->hasRole(PermissionEnum::SUPER_ADMIN_ROLE)) {
-            return PermissionEnum::values();
-        }
-
-        return $this->getAllPermissions()->pluck('name')->values()->all();
     }
 
     protected function name(): Attribute

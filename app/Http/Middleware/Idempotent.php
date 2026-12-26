@@ -1,18 +1,19 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\Http\Middleware;
 
-use App\Exceptions\Domain\DuplicateRequestException;
-use App\Exceptions\Domain\IdempotencyKeyRequiredException;
-use App\Models\IdempotencyKey;
-use App\Models\User;
 use Closure;
+use App\Models\User;
 use Illuminate\Http\Request;
+use App\Models\IdempotencyKey;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Symfony\Component\HttpFoundation\Response;
+use App\Exceptions\Domain\DuplicateRequestException;
+use App\Exceptions\Domain\IdempotencyKeyRequiredException;
+use Illuminate\Database\UniqueConstraintViolationException;
 
 /**
  * Idempotency for money-writing requests — `docs/00-MASTER-PLAN.md` §4.5.
@@ -87,14 +88,24 @@ final class Idempotent
             throw new DuplicateRequestException;
         }
 
-        IdempotencyKey::create([
-            'user_id' => $userId,
-            'key' => $key,
-            'endpoint' => $request->method().' '.$request->path(),
-            'request_hash' => $requestHash,
-            'status' => 'processing',
-            'expires_at' => Carbon::now()->addSeconds(self::TTL_SECONDS),
-        ]);
+        /*
+         * The unique index on (user_id, key) is the real gate. Two copies of
+         * one request arriving together (a double tap, a retry racing the
+         * original) both get past the lookup above; only one insert wins, and
+         * the other is a 409 — never a second run of the money write.
+         */
+        try {
+            IdempotencyKey::create([
+                'user_id' => $userId,
+                'key' => $key,
+                'endpoint' => $request->method() . ' ' . $request->path(),
+                'request_hash' => $requestHash,
+                'status' => 'processing',
+                'expires_at' => Carbon::now()->addSeconds(self::TTL_SECONDS),
+            ]);
+        } catch (UniqueConstraintViolationException) {
+            throw new DuplicateRequestException;
+        }
 
         /** @var Response $response */
         $response = $next($request);
@@ -155,6 +166,6 @@ final class Idempotent
         $payload = $request->all();
         ksort($payload);
 
-        return hash('sha256', $request->method().'|'.$request->path().'|'.json_encode($payload));
+        return hash('sha256', $request->method() . '|' . $request->path() . '|' . json_encode($payload));
     }
 }

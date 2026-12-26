@@ -1,16 +1,16 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace Tests\Feature\Party;
 
+use Tests\TestCase;
 use App\Models\Party;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\Test;
-use Tests\Support\AssertsLedgerIntegrity;
 use Tests\Support\CreatesLedgerFixtures;
-use Tests\TestCase;
+use Tests\Support\AssertsLedgerIntegrity;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 
 /**
  * The party ledger — "who owes me".
@@ -32,23 +32,6 @@ final class PartyLedgerTest extends TestCase
         $this->setUpPassport();
     }
 
-    private function createParty(string $opening = '0'): array
-    {
-        return $this->postJson('/api/v1/parties', [
-            'name' => 'Ramesh Traders',
-            'phone' => '9876543210',
-            'type' => 'customer',
-            'opening_balance' => $opening,
-        ])->assertCreated()->json('data');
-    }
-
-    private function postEntry(array $body): \Illuminate\Testing\TestResponse
-    {
-        return $this->postJson('/api/v1/entries', $body + ['entry_date' => now()->toDateString()], [
-            'Idempotency-Key' => (string) Str::uuid(),
-        ]);
-    }
-
     #[Test]
     public function a_new_party_starts_at_its_opening_balance(): void
     {
@@ -66,11 +49,11 @@ final class PartyLedgerTest extends TestCase
         $this->actingAsUser($this->makeUser());
         $party = $this->createParty('500');
 
-        $this->postJson("/api/v1/parties/{$party['uuid']}/transactions", [
+        $this->postLine("/api/v1/parties/{$party['uuid']}/transactions", [
             'direction' => 'gave', 'amount' => '200', 'txn_date' => now()->toDateString(),
         ])->assertCreated();
 
-        $this->postJson("/api/v1/parties/{$party['uuid']}/transactions", [
+        $this->postLine("/api/v1/parties/{$party['uuid']}/transactions", [
             'direction' => 'got', 'amount' => '50', 'txn_date' => now()->toDateString(),
         ])->assertCreated();
 
@@ -165,7 +148,7 @@ final class PartyLedgerTest extends TestCase
             ->assertStatus(422)
             ->assertJsonPath('error_code', 'PARTY_HAS_BALANCE');
 
-        $this->postJson("/api/v1/parties/{$party['uuid']}/transactions", [
+        $this->postLine("/api/v1/parties/{$party['uuid']}/transactions", [
             'direction' => 'got', 'amount' => '250', 'txn_date' => now()->toDateString(),
         ])->assertCreated();
 
@@ -201,7 +184,7 @@ final class PartyLedgerTest extends TestCase
 
         $this->getJson("/api/v1/parties/{$bobsParty['uuid']}")->assertNotFound();
         $this->getJson("/api/v1/parties/{$bobsParty['uuid']}/statement")->assertNotFound();
-        $this->postJson("/api/v1/parties/{$bobsParty['uuid']}/transactions", [
+        $this->postLine("/api/v1/parties/{$bobsParty['uuid']}/transactions", [
             'direction' => 'gave', 'amount' => '1', 'txn_date' => now()->toDateString(),
         ])->assertNotFound();
 
@@ -221,11 +204,11 @@ final class PartyLedgerTest extends TestCase
         $this->actingAsUser($this->makeUser());
         $party = $this->createParty('100');
 
-        $this->postJson("/api/v1/parties/{$party['uuid']}/transactions", [
+        $this->postLine("/api/v1/parties/{$party['uuid']}/transactions", [
             'direction' => 'gave', 'amount' => '50', 'txn_date' => '2026-01-10',
         ])->assertCreated();
 
-        $this->postJson("/api/v1/parties/{$party['uuid']}/transactions", [
+        $this->postLine("/api/v1/parties/{$party['uuid']}/transactions", [
             'direction' => 'got', 'amount' => '30', 'txn_date' => '2026-02-10',
         ])->assertCreated();
 
@@ -249,5 +232,45 @@ final class PartyLedgerTest extends TestCase
             ->assertOk()
             ->assertJsonPath('meta.total_receivable', '300.0000')
             ->assertJsonPath('meta.total_payable', '120.0000');
+    }
+
+    #[Test]
+    public function a_double_tapped_party_line_is_recorded_once(): void
+    {
+        $this->actingAsUser($this->makeUser());
+        $party = $this->createParty();
+        $key = (string) Str::uuid();
+        $line = ['direction' => 'gave', 'amount' => '75', 'txn_date' => now()->toDateString()];
+
+        $this->postLine("/api/v1/parties/{$party['uuid']}/transactions", $line, $key)->assertCreated();
+        // The same tap again, same key: answered from the first, not run twice.
+        $this->postLine("/api/v1/parties/{$party['uuid']}/transactions", $line, $key)->assertCreated();
+
+        $this->getJson("/api/v1/parties/{$party['uuid']}")
+            ->assertOk()
+            ->assertJsonPath('data.current_balance', '75.0000');
+    }
+
+    private function createParty(string $opening = '0'): array
+    {
+        return $this->postJson('/api/v1/parties', [
+            'name' => 'Ramesh Traders',
+            'phone' => '9876543210',
+            'type' => 'customer',
+            'opening_balance' => $opening,
+        ])->assertCreated()->json('data');
+    }
+
+    /** A party line. Idempotent like entries, so each call carries a fresh key. */
+    private function postLine(string $uri, array $body, ?string $key = null): \Illuminate\Testing\TestResponse
+    {
+        return $this->postJson($uri, $body, ['Idempotency-Key' => $key ?? (string) Str::uuid()]);
+    }
+
+    private function postEntry(array $body): \Illuminate\Testing\TestResponse
+    {
+        return $this->postJson('/api/v1/entries', $body + ['entry_date' => now()->toDateString()], [
+            'Idempotency-Key' => (string) Str::uuid(),
+        ]);
     }
 }

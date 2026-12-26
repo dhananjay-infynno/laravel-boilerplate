@@ -1,32 +1,32 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\Services;
 
-use App\DataObjects\CheckoutIntent;
-use App\DataObjects\WebhookEvent;
-use App\Enums\PaymentStatus;
-use App\Enums\SubscriptionStatus;
-use App\Enums\WebhookEventType;
-use App\Exceptions\Domain\DowngradeBlockedException;
-use App\Jobs\Billing\CancelGatewaySubscriptionJob;
-use App\Jobs\Billing\IssueInvoiceJob;
-use App\Models\Account;
-use App\Models\Payment;
 use App\Models\Plan;
-use App\Models\PlanPrice;
-use App\Models\Subscription;
 use App\Models\User;
-use App\Notifications\Billing\MandateRevoked as MandateRevokedNotice;
-use App\Notifications\Billing\PaymentFailedNotice;
-use App\Services\Billing\GatewayCustomerService;
 use App\Support\Dates;
 use App\Support\Money;
+use App\Models\Account;
+use App\Models\Payment;
+use App\Models\PlanPrice;
 use Carbon\CarbonImmutable;
+use App\Enums\PaymentStatus;
+use App\Models\Subscription;
+use App\Enums\WebhookEventType;
+use App\DataObjects\WebhookEvent;
+use App\Enums\SubscriptionStatus;
 use Illuminate\Support\Facades\DB;
+use App\DataObjects\CheckoutIntent;
 use Illuminate\Support\Facades\Log;
+use App\Jobs\Billing\IssueInvoiceJob;
+use App\Services\Billing\GatewayCustomerService;
+use App\Jobs\Billing\CancelGatewaySubscriptionJob;
+use App\Notifications\Billing\PaymentFailedNotice;
+use App\Exceptions\Domain\DowngradeBlockedException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
+use App\Notifications\Billing\MandateRevoked as MandateRevokedNotice;
 
 /**
  * The subscription state machine — `docs/03-BILLING.md` §5.
@@ -109,6 +109,21 @@ final readonly class SubscriptionService
         $startAt = $this->guardSingleLive($current, $continues);
 
         /*
+         * A repeat of a checkout we just opened gets THAT checkout back.
+         *
+         * A double click, a retry after a dropped response, the same plan
+         * chosen in a second tab: minting a fresh gateway subscription each
+         * time leaves several open checkouts, each a mandate the customer could
+         * authorise. Handing back the one already open means there is only
+         * ever one thing to pay.
+         */
+        $reusable = $this->reusableCheckout($user, $plan, $price, $continues);
+
+        if ($reusable instanceof CheckoutIntent) {
+            return $reusable;
+        }
+
+        /*
          * The gateway customer exists BEFORE anything can be charged.
          *
          * Created once per user and reused, so every payment Razorpay records
@@ -184,144 +199,6 @@ final readonly class SubscriptionService
         $this->entitlements->forget((int) $user->id);
 
         return $intent;
-    }
-
-    /**
-     * Did WE take this subscription out of service?
-     *
-     * Only rows `retire()` marked — superseded, or an abandoned checkout we
-     * replaced. A subscription that simply expired at Razorpay is not this:
-     * events for it are ordinary and apply normally.
-     */
-    private function isRetired(Subscription $subscription): bool
-    {
-        $metadata = (array) $subscription->metadata;
-
-        return $subscription->status === SubscriptionStatus::Expired
-            && isset($metadata['retired_at']);
-    }
-
-    /**
-     * An event for a subscription we retired. Never let it come back to life.
-     *
-     * Without this, `subscription.charged` for a superseded subscription ran
-     * `renew()` — which sets the status back to ACTIVE — and the customer was
-     * on two live plans again. That is the second half of the duplicate bug.
-     *
-     * Money that actually moved is still recorded: a payment row and an
-     * invoice, because the customer was charged and the books must say so. But
-     * no period is extended, the row stays expired, the gateway cancellation is
-     * queued again in case the first one failed, and the payment is flagged for
-     * a refund decision. Not refunded automatically — moving money back is a
-     * call for a person, with the customer's history in front of them.
-     */
-    private function absorbEventForRetired(Subscription $subscription, WebhookEvent $event): void
-    {
-        $chargeTypes = [WebhookEventType::SubscriptionActivated, WebhookEventType::SubscriptionRenewed, WebhookEventType::PaymentCaptured];
-
-        if (! in_array($event->type, $chargeTypes, true) || $event->gatewayPaymentId === null) {
-            return;
-        }
-
-        DB::transaction(function () use ($subscription, $event): void {
-            $this->recordPayment($subscription, $event);
-
-            Payment::query()
-                ->where('gateway_payment_id', $event->gatewayPaymentId)
-                ->get()
-                ->each(function (Payment $payment) use ($subscription): void {
-                    $metadata = (array) $payment->metadata;
-                    $metadata['refund_review'] = [
-                        'reason' => 'charged on a subscription that had already been replaced',
-                        'subscription_uuid' => (string) $subscription->uuid,
-                        'superseded_by' => data_get($subscription->metadata, 'superseded_by'),
-                        'flagged_at' => CarbonImmutable::now()->toIso8601String(),
-                    ];
-                    $payment->forceFill(['metadata' => $metadata])->save();
-                });
-
-            CancelGatewaySubscriptionJob::dispatch((int) $subscription->id, 'charged after being retired')->afterCommit();
-        });
-
-        Log::critical('Charge received on a retired subscription — customer may have been billed twice. Review for refund.', [
-            'subscription_id' => $subscription->id,
-            'gateway_subscription_id' => $subscription->gateway_subscription_id,
-            'gateway_payment_id' => $event->gatewayPaymentId,
-            'amount' => $event->amount,
-            'superseded_by' => data_get($subscription->metadata, 'superseded_by'),
-        ]);
-    }
-
-    /**
-     * Refuse a second paid subscription, or return when a continuation starts.
-     *
-     * @return CarbonImmutable|null  the continuation's start, or null for "now"
-     *
-     * @throws ConflictHttpException
-     */
-    private function guardSingleLive(?Subscription $current, ?Subscription $continues): ?CarbonImmutable
-    {
-        // A trial has no gateway subscription and no mandate: nothing to clash with.
-        if (! $current instanceof Subscription || blank($current->gateway_subscription_id)) {
-            if ($continues instanceof Subscription) {
-                throw new ConflictHttpException((string) __('billing.errors.no_running_plan'));
-            }
-
-            return null;
-        }
-
-        if ($continues instanceof Subscription) {
-            if ((int) $continues->id !== (int) $current->id || ! $current->cancel_at_period_end) {
-                throw new ConflictHttpException((string) __('billing.errors.only_ending_plan'));
-            }
-
-            $end = $current->current_period_end;
-
-            /*
-             * The new subscription's first charge is the old one's last day.
-             * Already past (or minutes away) means there is nothing left to
-             * bridge — start now instead of asking Razorpay for a date it
-             * will reject as being in the past.
-             */
-            return $end !== null && $end->gt(CarbonImmutable::now()->addMinutes(10)) ? $end : null;
-        }
-
-        throw new ConflictHttpException(match ($current->status) {
-            SubscriptionStatus::PastDue => (string) __('billing.errors.past_due'),
-            SubscriptionStatus::Paused => (string) __('billing.errors.paused'),
-            default => $current->cancel_at_period_end
-                ? (string) __('billing.errors.set_to_end')
-                : (string) __('billing.errors.already_active'),
-        });
-    }
-
-    /**
-     * Take a subscription out of service — locally AND at the gateway.
-     *
-     * The gateway half is a queued job (see `CancelGatewaySubscriptionJob` on
-     * why), dispatched after commit so a rolled-back transaction never cancels
-     * a subscription it then failed to replace.
-     */
-    private function retire(Subscription $subscription, string $reason, ?Subscription $supersededBy = null): void
-    {
-        $metadata = (array) $subscription->metadata;
-        $metadata['retired_reason'] = $reason;
-        $metadata['retired_at'] = CarbonImmutable::now()->toIso8601String();
-
-        if ($supersededBy instanceof Subscription) {
-            $metadata['superseded_by'] = (string) $supersededBy->uuid;
-        }
-
-        $subscription->forceFill([
-            'status' => SubscriptionStatus::Expired,
-            'ends_at' => $subscription->ends_at ?? CarbonImmutable::now(),
-            'next_billing_at' => null,
-            'metadata' => $metadata,
-        ])->save();
-
-        if (filled($subscription->gateway_subscription_id)) {
-            CancelGatewaySubscriptionJob::dispatch((int) $subscription->id, $reason)->afterCommit();
-        }
     }
 
     /**
@@ -534,6 +411,236 @@ final readonly class SubscriptionService
         $this->entitlements->forget((int) $subscription->user_id);
 
         return $subscription->refresh();
+    }
+
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * The one subscription that currently governs a user's access.
+     *
+     * Same rule EntitlementService uses — newest GOVERNING row — so the two can
+     * never disagree about which subscription is in charge. Pending checkouts
+     * are excluded: an unpaid intention is not a plan.
+     */
+    public function currentFor(int $userId): ?Subscription
+    {
+        return Subscription::query()
+            ->with('plan')
+            ->where('user_id', $userId)
+            ->governing()
+            ->latest('id')
+            ->first();
+    }
+
+    /**
+     * The checkout the user has open but not paid for, if any.
+     *
+     * Lets the screen say "waiting for your payment to confirm" instead of
+     * either lying about the plan being active or pretending nothing happened.
+     */
+    public function pendingFor(int $userId): ?Subscription
+    {
+        return Subscription::query()
+            ->with('plan')
+            ->where('user_id', $userId)
+            ->where('status', SubscriptionStatus::Pending)
+            ->latest('id')
+            ->first();
+    }
+
+    /**
+     * The checkout this customer opened for this exact price in the last
+     * half hour, if nothing has been paid on it — rebuilt as the same intent.
+     *
+     * Half an hour, not longer: well inside the gateway's own expiry for an
+     * unauthorised subscription, so what we hand back can still be paid.
+     */
+    private function reusableCheckout(User $user, Plan $plan, PlanPrice $price, ?Subscription $continues): ?CheckoutIntent
+    {
+        /** @var Subscription|null $pending */
+        $pending = Subscription::query()
+            ->where('user_id', $user->id)
+            ->where('status', SubscriptionStatus::Pending)
+            ->where('plan_price_id', $price->id)
+            ->whereNotNull('gateway_subscription_id')
+            ->whereNull('last_payment_at')
+            ->latest('id')
+            ->first();
+
+        if (! $pending instanceof Subscription) {
+            return null;
+        }
+
+        $metadata = (array) $pending->metadata;
+        $url = $metadata['checkout_url'] ?? null;
+        $created = $metadata['checkout_created_at'] ?? null;
+
+        if (! is_string($url) || $url === '' || ! is_string($created)) {
+            return null;
+        }
+
+        if (CarbonImmutable::parse($created)->lt(CarbonImmutable::now()->subMinutes(30))) {
+            return null;
+        }
+
+        // A continuation of a different plan is a different checkout.
+        if (($metadata['continues_subscription'] ?? null) !== $continues?->uuid) {
+            return null;
+        }
+
+        return new CheckoutIntent(
+            gateway: (string) $pending->gateway,
+            gatewaySubscriptionId: (string) $pending->gateway_subscription_id,
+            keyId: (string) config('razorpay.key'),
+            planCode: (string) $plan->code,
+            amount: Money::normalise((string) $price->amount),
+            currencyCode: (string) $price->currency_code,
+            prefill: [
+                'name' => $user->name,
+                'email' => $user->email,
+                'contact' => $user->phone,
+            ],
+            notes: ['user_uuid' => (string) $user->uuid],
+            hostedUrl: $url,
+        );
+    }
+
+    /**
+     * Did WE take this subscription out of service?
+     *
+     * Only rows `retire()` marked — superseded, or an abandoned checkout we
+     * replaced. A subscription that simply expired at Razorpay is not this:
+     * events for it are ordinary and apply normally.
+     */
+    private function isRetired(Subscription $subscription): bool
+    {
+        $metadata = (array) $subscription->metadata;
+
+        return $subscription->status === SubscriptionStatus::Expired
+            && isset($metadata['retired_at']);
+    }
+
+    /**
+     * An event for a subscription we retired. Never let it come back to life.
+     *
+     * Without this, `subscription.charged` for a superseded subscription ran
+     * `renew()` — which sets the status back to ACTIVE — and the customer was
+     * on two live plans again. That is the second half of the duplicate bug.
+     *
+     * Money that actually moved is still recorded: a payment row and an
+     * invoice, because the customer was charged and the books must say so. But
+     * no period is extended, the row stays expired, the gateway cancellation is
+     * queued again in case the first one failed, and the payment is flagged for
+     * a refund decision. Not refunded automatically — moving money back is a
+     * call for a person, with the customer's history in front of them.
+     */
+    private function absorbEventForRetired(Subscription $subscription, WebhookEvent $event): void
+    {
+        $chargeTypes = [WebhookEventType::SubscriptionActivated, WebhookEventType::SubscriptionRenewed, WebhookEventType::PaymentCaptured];
+
+        if (! in_array($event->type, $chargeTypes, true) || $event->gatewayPaymentId === null) {
+            return;
+        }
+
+        DB::transaction(function () use ($subscription, $event): void {
+            $this->recordPayment($subscription, $event);
+
+            Payment::query()
+                ->where('gateway_payment_id', $event->gatewayPaymentId)
+                ->get()
+                ->each(function (Payment $payment) use ($subscription): void {
+                    $metadata = (array) $payment->metadata;
+                    $metadata['refund_review'] = [
+                        'reason' => 'charged on a subscription that had already been replaced',
+                        'subscription_uuid' => (string) $subscription->uuid,
+                        'superseded_by' => data_get($subscription->metadata, 'superseded_by'),
+                        'flagged_at' => CarbonImmutable::now()->toIso8601String(),
+                    ];
+                    $payment->forceFill(['metadata' => $metadata])->save();
+                });
+
+            CancelGatewaySubscriptionJob::dispatch((int) $subscription->id, 'charged after being retired')->afterCommit();
+        });
+
+        Log::critical('Charge received on a retired subscription — customer may have been billed twice. Review for refund.', [
+            'subscription_id' => $subscription->id,
+            'gateway_subscription_id' => $subscription->gateway_subscription_id,
+            'gateway_payment_id' => $event->gatewayPaymentId,
+            'amount' => $event->amount,
+            'superseded_by' => data_get($subscription->metadata, 'superseded_by'),
+        ]);
+    }
+
+    /**
+     * Refuse a second paid subscription, or return when a continuation starts.
+     *
+     * @return CarbonImmutable|null the continuation's start, or null for "now"
+     *
+     * @throws ConflictHttpException
+     */
+    private function guardSingleLive(?Subscription $current, ?Subscription $continues): ?CarbonImmutable
+    {
+        // A trial has no gateway subscription and no mandate: nothing to clash with.
+        if (! $current instanceof Subscription || blank($current->gateway_subscription_id)) {
+            if ($continues instanceof Subscription) {
+                throw new ConflictHttpException((string) __('billing.errors.no_running_plan'));
+            }
+
+            return null;
+        }
+
+        if ($continues instanceof Subscription) {
+            if ((int) $continues->id !== (int) $current->id || ! $current->cancel_at_period_end) {
+                throw new ConflictHttpException((string) __('billing.errors.only_ending_plan'));
+            }
+
+            $end = $current->current_period_end;
+
+            /*
+             * The new subscription's first charge is the old one's last day.
+             * Already past (or minutes away) means there is nothing left to
+             * bridge — start now instead of asking Razorpay for a date it
+             * will reject as being in the past.
+             */
+            return $end !== null && $end->gt(CarbonImmutable::now()->addMinutes(10)) ? $end : null;
+        }
+
+        throw new ConflictHttpException(match ($current->status) {
+            SubscriptionStatus::PastDue => (string) __('billing.errors.past_due'),
+            SubscriptionStatus::Paused => (string) __('billing.errors.paused'),
+            default => $current->cancel_at_period_end
+                ? (string) __('billing.errors.set_to_end')
+                : (string) __('billing.errors.already_active'),
+        });
+    }
+
+    /**
+     * Take a subscription out of service — locally AND at the gateway.
+     *
+     * The gateway half is a queued job (see `CancelGatewaySubscriptionJob` on
+     * why), dispatched after commit so a rolled-back transaction never cancels
+     * a subscription it then failed to replace.
+     */
+    private function retire(Subscription $subscription, string $reason, ?Subscription $supersededBy = null): void
+    {
+        $metadata = (array) $subscription->metadata;
+        $metadata['retired_reason'] = $reason;
+        $metadata['retired_at'] = CarbonImmutable::now()->toIso8601String();
+
+        if ($supersededBy instanceof Subscription) {
+            $metadata['superseded_by'] = (string) $supersededBy->uuid;
+        }
+
+        $subscription->forceFill([
+            'status' => SubscriptionStatus::Expired,
+            'ends_at' => $subscription->ends_at ?? CarbonImmutable::now(),
+            'next_billing_at' => null,
+            'metadata' => $metadata,
+        ])->save();
+
+        if (filled($subscription->gateway_subscription_id)) {
+            CancelGatewaySubscriptionJob::dispatch((int) $subscription->id, $reason)->afterCommit();
+        }
     }
 
     /*
@@ -833,41 +940,6 @@ final readonly class SubscriptionService
         if ($status === PaymentStatus::Failed) {
             $subscription->user?->notify(new PaymentFailedNotice($subscription, $event->failureMessage));
         }
-    }
-
-    /* ------------------------------------------------------------------ */
-
-    /**
-     * The one subscription that currently governs a user's access.
-     *
-     * Same rule EntitlementService uses — newest GOVERNING row — so the two can
-     * never disagree about which subscription is in charge. Pending checkouts
-     * are excluded: an unpaid intention is not a plan.
-     */
-    public function currentFor(int $userId): ?Subscription
-    {
-        return Subscription::query()
-            ->with('plan')
-            ->where('user_id', $userId)
-            ->governing()
-            ->latest('id')
-            ->first();
-    }
-
-    /**
-     * The checkout the user has open but not paid for, if any.
-     *
-     * Lets the screen say "waiting for your payment to confirm" instead of
-     * either lying about the plan being active or pretending nothing happened.
-     */
-    public function pendingFor(int $userId): ?Subscription
-    {
-        return Subscription::query()
-            ->with('plan')
-            ->where('user_id', $userId)
-            ->where('status', SubscriptionStatus::Pending)
-            ->latest('id')
-            ->first();
     }
 
     private function locateSubscription(WebhookEvent $event): ?Subscription

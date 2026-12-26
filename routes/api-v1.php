@@ -1,29 +1,29 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
-use App\Http\Controllers\Api\V1\AccountController;
-use App\Http\Controllers\Api\V1\AttachmentController;
-use App\Http\Controllers\Api\V1\AccountDeletionController;
+use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Api\V1\AuthController;
-use App\Http\Controllers\Api\V1\CategoryController;
-use App\Http\Controllers\Api\V1\CountryController;
+use App\Http\Controllers\Api\V1\UserController;
 use App\Http\Controllers\Api\V1\EntryController;
-use App\Http\Controllers\Api\V1\PartyController;
-use App\Http\Controllers\Api\V1\ExportController;
-use App\Http\Controllers\Api\V1\ExternalTransferController;
-use App\Http\Controllers\Api\V1\LanguageController;
 use App\Http\Controllers\Api\V1\MediaController;
-use App\Http\Controllers\Api\V1\NotificationController;
+use App\Http\Controllers\Api\V1\PartyController;
+use App\Http\Middleware\MarkNotificationsAsRead;
+use App\Http\Controllers\Api\V1\ExportController;
 use App\Http\Controllers\Api\V1\ReportController;
+use App\Http\Controllers\Api\V1\AccountController;
+use App\Http\Controllers\Api\V1\CountryController;
 use App\Http\Controllers\Api\V1\SessionController;
 use App\Http\Controllers\Api\V1\SettingController;
-use App\Http\Controllers\Api\V1\SignedUrlController;
-use App\Http\Controllers\Api\V1\SubscriptionController;
-use App\Http\Controllers\Api\V1\UserController;
 use App\Http\Controllers\Api\V1\WebhookController;
-use App\Http\Middleware\MarkNotificationsAsRead;
-use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\Api\V1\CategoryController;
+use App\Http\Controllers\Api\V1\LanguageController;
+use App\Http\Controllers\Api\V1\SignedUrlController;
+use App\Http\Controllers\Api\V1\AttachmentController;
+use App\Http\Controllers\Api\V1\NotificationController;
+use App\Http\Controllers\Api\V1\SubscriptionController;
+use App\Http\Controllers\Api\V1\AccountDeletionController;
+use App\Http\Controllers\Api\V1\ExternalTransferController;
 
 /*
 |--------------------------------------------------------------------------
@@ -159,7 +159,6 @@ Route::group(['middleware' => ['auth:api', MarkNotificationsAsRead::class]], fun
 | own data and can always export it, but cannot add to it.
 */
 Route::middleware(['auth:api', 'single.session'])->group(function (): void {
-
     /* ---------------------------------------------------------------- Accounts */
 
     /*
@@ -221,7 +220,10 @@ Route::middleware(['auth:api', 'single.session'])->group(function (): void {
         Route::post('parties', [PartyController::class, 'store'])->name('parties.store');
         Route::patch('parties/{party}', [PartyController::class, 'update'])->name('parties.update');
         Route::delete('parties/{party}', [PartyController::class, 'destroy'])->name('parties.destroy');
+        // Idempotent like entries: a party line moves what someone owes, so a
+        // retried or double-tapped save must not record it twice.
         Route::post('parties/{party}/transactions', [PartyController::class, 'storeTransaction'])
+            ->middleware('idempotent')
             ->name('parties.transactions.store');
         Route::delete('parties/{party}/transactions/{transaction}', [PartyController::class, 'destroyTransaction'])
             ->name('parties.transactions.destroy');

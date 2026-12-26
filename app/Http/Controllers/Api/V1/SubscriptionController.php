@@ -1,34 +1,36 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use Closure;
+use App\Models\Plan;
+use App\Models\Invoice;
+use App\Models\Payment;
 use App\Enums\ErrorCode;
+use App\Models\Subscription;
+use App\Traits\ApiResponser;
+use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Illuminate\Http\JsonResponse;
 use App\Http\Controllers\Controller;
-use App\Http\Requests\Billing\CancelSubscription;
-use App\Http\Requests\Billing\ChangePlan;
+use Dedoc\Scramble\Attributes\Group;
+use Illuminate\Support\Facades\Auth;
+use App\Services\SubscriptionService;
+use Illuminate\Support\Facades\Cache;
 use App\Http\Requests\Billing\Checkout;
-use App\Http\Requests\Billing\RenewSubscription;
+use App\Services\PaymentGatewayManager;
+use App\Http\Requests\Billing\ChangePlan;
+use App\Services\Billing\InvoiceRenderer;
+use App\Http\Resources\Billing\PlanResource;
 use App\Http\Requests\Billing\VerifyCheckout;
 use App\Http\Resources\Billing\InvoiceResource;
 use App\Http\Resources\Billing\PaymentResource;
-use App\Http\Resources\Billing\PlanResource;
-use App\Http\Resources\Billing\SubscriptionResource;
-use App\Models\Invoice;
-use App\Models\Payment;
-use App\Models\Plan;
-use App\Models\Subscription;
+use App\Http\Requests\Billing\RenewSubscription;
 use App\Services\Billing\CustomerBillingService;
-use App\Services\Billing\InvoiceRenderer;
-use App\Services\PaymentGatewayManager;
-use App\Services\SubscriptionService;
-use App\Traits\ApiResponser;
-use Dedoc\Scramble\Attributes\Group;
-use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
-use Illuminate\Http\Response;
+use App\Http\Requests\Billing\CancelSubscription;
+use App\Http\Resources\Billing\SubscriptionResource;
 
 /**
  * Billing.
@@ -81,12 +83,14 @@ final class SubscriptionController extends Controller
      */
     public function renew(RenewSubscription $request): JsonResponse
     {
-        $intent = $this->billing->renew($request->user(), $request->validated('plan_code'));
+        return $this->oneAtATime(function () use ($request): JsonResponse {
+            $intent = $this->billing->renew($request->user(), $request->validated('plan_code'));
 
-        return $this->success($intent, match ($intent['mode'] ?? null) {
-            'pay_invoice' => 'Opening your pending payment.',
-            'continue' => 'Set up AutoPay to keep your plan. Nothing is charged until your current period ends.',
-            default => (string) __('billing.checkout_created'),
+            return $this->success($intent, match ($intent['mode'] ?? null) {
+                'pay_invoice' => (string) __('billing.opening_payment'),
+                'continue' => (string) __('billing.continue_setup'),
+                default => (string) __('billing.checkout_created'),
+            });
         });
     }
 
@@ -142,12 +146,14 @@ final class SubscriptionController extends Controller
      */
     public function checkout(Checkout $request): JsonResponse
     {
-        $intent = $this->subscriptions->checkout(
-            $request->user(),
-            (string) $request->validated('plan_code'),
-        );
+        return $this->oneAtATime(function () use ($request): JsonResponse {
+            $intent = $this->subscriptions->checkout(
+                $request->user(),
+                (string) $request->validated('plan_code'),
+            );
 
-        return $this->success($intent->toArray(), (string) __('billing.checkout_created'), 201);
+            return $this->success($intent->toArray(), (string) __('billing.checkout_created'), 201);
+        });
     }
 
     /**
@@ -201,12 +207,14 @@ final class SubscriptionController extends Controller
             return $this->error((string) __('billing.no_subscription'), ErrorCode::NotFound, 404);
         }
 
-        $updated = $this->subscriptions->changePlan(
-            $subscription,
-            (string) $request->validated('plan_code'),
-        );
+        return $this->oneAtATime(function () use ($subscription, $request): JsonResponse {
+            $updated = $this->subscriptions->changePlan(
+                $subscription,
+                (string) $request->validated('plan_code'),
+            );
 
-        return $this->resource(new SubscriptionResource($updated->load('plan')), (string) __('billing.plan_changed'));
+            return $this->resource(new SubscriptionResource($updated->load('plan')), (string) __('billing.plan_changed'));
+        });
     }
 
     /**
@@ -228,9 +236,11 @@ final class SubscriptionController extends Controller
             return $this->error((string) __('billing.no_subscription'), ErrorCode::NotFound, 404);
         }
 
-        $updated = $this->subscriptions->cancel($subscription);
+        return $this->oneAtATime(function () use ($subscription): JsonResponse {
+            $updated = $this->subscriptions->cancel($subscription);
 
-        return $this->resource(new SubscriptionResource($updated->load('plan')), (string) __('billing.cancelled'));
+            return $this->resource(new SubscriptionResource($updated->load('plan')), (string) __('billing.cancelled'));
+        });
     }
 
     /**
@@ -335,6 +345,32 @@ final class SubscriptionController extends Controller
             'X-Frame-Options' => 'DENY',
             'Referrer-Policy' => 'no-referrer',
         ]);
+    }
+
+    /**
+     * One billing action per customer at a time.
+     *
+     * Checkout, renew, change plan and cancel each talk to Razorpay, and a
+     * double click, a second tab or a retry racing the first request would
+     * otherwise run two of them side by side — two gateway subscriptions, two
+     * upgrade charges. The second one is refused with 409 while the first is
+     * still running; once it finishes, a repeat is answered from what it left
+     * behind (checkout hands back the same open checkout, see
+     * `SubscriptionService::reusableCheckout`).
+     */
+    private function oneAtATime(Closure $action): JsonResponse
+    {
+        $lock = Cache::lock('billing:user:' . Auth::id(), 60);
+
+        if (! $lock->get()) {
+            return $this->error((string) __('billing.errors.in_progress'), ErrorCode::DuplicateRequest, 409);
+        }
+
+        try {
+            return $action();
+        } finally {
+            $lock->release();
+        }
     }
 
     /**

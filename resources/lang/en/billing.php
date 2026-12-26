@@ -1,11 +1,13 @@
 <?php
 
-declare(strict_types=1);
+declare(strict_types = 1);
 
 return [
 
     'no_subscription' => 'You do not have an active subscription.',
     'checkout_created' => 'Checkout ready.',
+    'opening_payment' => 'Opening your pending payment.',
+    'continue_setup' => 'Set up AutoPay to keep your plan. Nothing is charged until your current period ends.',
     'verified' => 'Payment received. Your subscription is being activated.',
     'verification_failed' => 'We could not verify this payment. If money was debited it will be refunded automatically within 5-7 working days.',
     'plan_changed' => 'Your plan has been updated.',
@@ -71,6 +73,7 @@ return [
 
     'errors' => [
         'choose_plan' => 'Choose a plan to renew.',
+        'in_progress' => 'Your last payment request is still being processed. Please wait a moment.',
         'renews_automatically' => 'Your plan renews automatically on :date — there is nothing to pay now.',
         'nothing_to_renew' => 'There is nothing to renew right now.',
         'just_paid' => 'That payment has just gone through — your plan is active again.',
